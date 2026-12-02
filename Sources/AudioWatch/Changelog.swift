@@ -29,7 +29,9 @@ enum Changelog {
     }
 
     static let releases: [Release] = [
-        Release(version: "1.50", date: "2026-12-01 16:12", items: [
+        Release(version: "1.50", date: "2026-12-02 08:26", items: [
+            Item(kind: .new, title: "What's New",
+                 text: "Shows what changed after an update. Also in soundwatch ▸ What's New…"),
             Item(kind: .improved, area: "INTERFACE", title: "Dark interface",
                  text: "Sidebar, detached windows, popovers and dialogs are always dark."),
             Item(kind: .improved, area: "SETTINGS", title: "Faster sliders",

@@ -912,6 +912,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         // Right after a size change (the UI's reduced resolution in / out) the view can still hand out a drawable of the
         // old size for one frame: drawn into, the picture would sit in a corner. Skip that frame.
         if drawable.texture.width != scenes[0].width || drawable.texture.height != scenes[0].height { semaphore.signal(); return }
+        let drawStart = CACurrentMediaTime()   // (PERF: the draw's main-thread time and the latency are measured from here)
 
         let frozen = app.frozen
         let now = DebugClock.fps != nil ? DebugClock.step() : CACurrentMediaTime()
@@ -952,6 +953,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         else { semaphore.signal(); return }
         let sem = semaphore, lock = gpuLock
         let rmEnd = TimeBox()   // this frame's off-screen pass: when it ended on the GPU
+        let drawEnd = TimeBox()   // (PERF) when the main thread was done with this frame
         let rmKindNow = builder.shaderMode.flatMap { [.glass, .diamond, .orbs, .ferro, .metaballs, .infinity, .forest, .city, .dreamcast, .anime].contains($0.kind) ? $0.kind : nil }
         let variant = rmKindNow == .infinity ? (builder.shaderMode?.u.p1.y ?? 0) : 0   // Infinity's surface: each costs differently
         if variant != rmVariant { rmVariant = variant; rmKind = nil }
@@ -980,7 +982,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             if !interacting, perfScale >= 0, rmEnd.t > 0, cb.gpuEndTime >= rmEnd.t { self?.restMsShared = (cb.gpuEndTime - rmEnd.t) * 1000 }
             lock.unlock()
             if Renderer.perf {
-                print(String(format: "PERF cpu=%.2f gpu=%.2f rm=%.2f scale=%.2f fluid=%.2f t=%.4f%@", cpuMs, frameMs,
+                print(String(format: "PERF cpu=%.2f draw=%.2f gpu=%.2f rm=%.2f scale=%.2f fluid=%.2f t=%.4f%@", cpuMs, (drawEnd.t - drawStart) * 1000, frameMs,
                              perfScale < 0 ? 0 : rm, abs(perfScale), self?.ferroGPU?.gpuMs ?? 0, cb.gpuEndTime,
                              (interacting ? " ui" : "") as NSString))
             }
@@ -1639,7 +1641,14 @@ final class Renderer: NSObject, MTKViewDelegate {
             // a frame that failed on the GPU may never signal: release the next frame's wait from here
             cmd.addCompletedHandler { cb in if cb.error != nil, frameEvent.signaledValue < serial { frameEvent.signaledValue = serial } }
         }
+        if Renderer.perf {
+            // PRESENT lat = audio read (just after drawStart) → on screen
+            drawable.addPresentedHandler { d in
+                if d.presentedTime > 0 { print(String(format: "PRESENT lat=%.2f wait=0", (d.presentedTime - drawStart) * 1000)) }
+            }
+        }
         cmd.present(drawable)
+        if Renderer.perf { drawEnd.t = CACurrentMediaTime() }
         cmd.commit()
     }
 }

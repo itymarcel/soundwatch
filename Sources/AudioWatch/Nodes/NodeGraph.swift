@@ -470,6 +470,30 @@ extension VizMode {
     var hasLayers: Bool { self == .dreamcast || self == .anime }
 }
 
+/// Narrow views of the node graph for the editor and the sidebar. Views read them through `store.v[\.[…]]`, each tracked
+/// on its own, so a slider drag in a node redraws only that slider (reading `store.v.nodes` redraws everything that
+/// shows any part of the graph whenever any value in it changes).
+extension VizSettings {
+    /// The graph without the nodes' field values: what the editor lays out.
+    var nodeLayout: NodeGraph {
+        var g = nodes
+        for i in g.nodes.indices { g.nodes[i].values = [:] }
+        return g
+    }
+    /// One field of one node (the default if it isn't set; writing to a node that's gone does nothing).
+    subscript(nodeValue id: UUID, field key: String) -> Double {
+        get { nodes.node(id)?.value(key) ?? 0 }
+        set { if let i = nodes.nodes.firstIndex(where: { $0.id == id }) { nodes.nodes[i].values[key] = newValue } }
+    }
+    /// Whether a Parameter node drives the setting `param` (the sidebar's node buttons).
+    subscript(nodeDrives param: String) -> Bool { nodes.nodes.contains { $0.kind == .param && $0.target == param } }
+    /// The patch's on / off switch.
+    var nodesEnabled: Bool {
+        get { nodes.enabled }
+        set { nodes.enabled = newValue }
+    }
+}
+
 extension VizSettings {
     /// The layers of the current mode (empty in modes without layers).
     var modeLayers: [DCLayer] { mode.hasLayers ? self[keyPath: layersKeyPath] : [] }

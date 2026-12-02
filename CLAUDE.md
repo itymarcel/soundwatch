@@ -67,6 +67,7 @@ build/soundwatch.app/Contents/MacOS/soundwatch
 |---|---|
 | `AudioWatchApp.swift` | App, menus, the main window |
 | `ContentView.swift` | Main view, HUD (mode bar, top centre) + corner buttons ? / Nodes / Settings (top right), all fade when idle; `IntroOverlay` |
+| `Changelog.swift`, `ChangelogView.swift` | Release notes (data, newest first) + the "what's new" overlay shown once after an update |
 | `DefaultPresets.swift` | Built-in presets as JSON; `SettingsStore.seedDefaultPresets` adds each once (`AudioViz.defaultPresetsSeeded.v1`), so deleted ones stay gone |
 | `SystemAudioTap.swift`, `AudioRing.swift`, `Analyzer.swift` | Audio capture → FFT bands, loudness, beat, onsets, pitch |
 | `DrumDetector.swift`, `DrumModel.swift` | Kick / snare / hats onsets on the audio (fed per chunk by `Analyzer.processColumns`); the trained nets as base64. Offline training / scoring tools: `Tools/DrumTraining` |
@@ -94,17 +95,32 @@ build/soundwatch.app/Contents/MacOS/soundwatch
   (onChange + onAppear) adds a Parameter node for it at `freeSpot` (middle of the visible grid, else the nearest non-overlapping
   grid spot, panning to it if needed), selected. `AppState.shared` / `SettingsStore.shared` are how the rows reach them. The Detail
   row looks its id up with `ModParam.id(for: keyPath)`. Checked off-screen only (sidebar still; nodes panel with injected requests).
-- **Views read settings through `store.v.<name>` / bind `$store.v.<name>`, never `store.s`** (2026-11-25, user: dragging Glow
+- **Views read settings through `store.v.<name>` / bind controls with `store.b.<name>`, never `store.s`** (2026-11-25, user: dragging Glow
   lagged "massively" even in Ridges). Observation tracks `s` as one property, so any view reading `store.s.x` was redrawn on every
   change: one slider tick re-ran and re-laid out the whole sidebar (all groups open = ~150 rows), the main thread was 100 % busy
   with 100-780 ms stalls and the picture fell to **12 fps** (Ridges). `SettingsStore.v` (`SettingsFields`, dynamic member lookup)
   tracks each setting on its own (observation key `\.[field: keyPath]`; `s`'s didSet fires only the fields whose value changed);
   writes through `v` go to `s`. Now 120 fps while sliding, worst main-thread pass ~5-15 ms. SettingsPanel, DreamcastPanel,
   ContentView/HUD and NodeEditorView use `v`; non-view code (Renderer, engine, actions) keeps `store.s`. A view that reads
-  `store.s` in its body brings the whole-panel redraw back. Creating a binding reads its value, so a FoldSection's content is
-  re-run when one of its own sliders moves (one group, fine). `PixelStack` caches its row heights per layout pass.
+  `store.s` in its body brings the whole-panel redraw back. Creating a binding reads its value, so with `$store.v.x` a FoldSection's
+  content was re-run when one of its own sliders moved; **since 2026-12-01 the panel binds with `store.b.x`** (`SettingsBindings`:
+  a `Binding(get:set:)` whose first read, the one made at creation, is untracked; the control's own reads are tracked), so only
+  the row redraws: slider drag with all groups open 78-81 % → 61-65 % main-thread busy. Checked that controls still follow outside
+  changes: `AUDIOWATCH_SIDEBAR_APPLY=<preset>` (applies it 1 s into a sidebar snapshot) gives a byte-identical PNG to a run started
+  on that preset. Use `store.b` for new controls. `PixelStack` caches its row heights per layout pass.
   `AUDIOWATCH_SLIDE=<s>` opens the sidebar and moves Glow at 120 Hz from s seconds on, printing `MAINBUSY` (busy share incl.
   drawable waits, longest pass); with `AUDIOWATCH_PERF=1` count frames. A real mouse drag was not tried (no clicks from here).
+- **Changelog** (2026-12-01, user): **record every user-facing change** as an `Item` in `Changelog.releases`
+  (`Changelog.swift`) under the release being worked on (the first entry; start a new one with the next version if the top one is
+  released): kind new / improved / fixed / removed, optional area tag, title, one or two plain sentences for users. At release set
+  its `date` to the release time ("yyyy-MM-dd HH:mm", local); `release.sh` refuses a version without an entry. Entries before 1.50
+  were written afterwards from the commit messages. Style (user): short, dry, direct; no selling. `ChangelogOverlay` (ContentView, like the intro): `Changelog.checkOnLaunch`
+  compares `AudioViz.lastRunVersion` with the bundle version; newer → `updatedFrom` / `updatedAt` stored and `changelogPending`
+  set until the overlay is closed (✕, Esc, backdrop click), so it shows once per update. No recorded version + `introSeen` =
+  updated from a build before the changelog; fresh installs get the intro only. Shown: releases newer than `updatedFrom` (unknown:
+  the newest), older ones behind "Show earlier versions"; a dev build counts a not-yet-bumped top entry as its own. Menu:
+  soundwatch ▸ What's New… (`app.startChangelog()`). Debug runs (any `AUDIOWATCH_*`) never show or record it.
+  `AUDIOWATCH_CHANGELOG_SNAPSHOT=/path.png` (+ `_FROM=<version>`, `_EXPANDED=1`, `AUDIOWATCH_WINDOW=WxH`) renders it off-screen.
 - **3D modes:** view matrix order is `rotX(modeTilt) * rc.camera.rotation * …` (tilt before camera = proper turntable).
 - **Single-key menu shortcuts** are suppressed while a text field is active via `app.textEditing`.
 - **Quick controls** (Colours morph + Intensity macro, with `paletteMix` / `intensity` / their node params) were **removed** 2026-11-22
@@ -124,6 +140,9 @@ build/soundwatch.app/Contents/MacOS/soundwatch
   Folding animates `FoldReveal`/`RevealLayout` (height × progress, clipped, top pinned): open = insert at 0 then animate to 1 on the
   next runloop; close = animate to 0, remove in the `withAnimation` completion. A removal *transition* doesn't work here (the box
   stays full height while the next group slides over it).
+- **Dark UI** (2026-12-01, user): `NSApp.appearance = .darkAqua` in `AppDelegate.applicationWillFinishLaunching`: sidebar, detached
+  windows, popovers and dialogs are dark whatever the system setting (the mode gallery still forces its own light look). Group
+  boxes are `Color.black.opacity(0.2)` (0.07 vanished on the dark panel). Seen in a sidebar snapshot only.
 - **Sidebar snapshot:** `AUDIOWATCH_SIDEBAR_SNAPSHOT=/path.png` (+ `AUDIOWATCH_SIDEBAR_OPEN=1` for all groups open) renders the
   settings panel in an off-screen window, saves it and quits. Mid-animation frames can only be checked in a standalone prototype.
 - **Main-thread rendering:** `Renderer.draw` runs on the main thread; it skips a tick (no blocking wait) when both frames are still
@@ -803,6 +822,34 @@ build/soundwatch.app/Contents/MacOS/soundwatch
 - **Node editor selection** (2026-11-25, user): dragging on the grid = rubber-band selection (⇧ adds), click a card = select it,
   ⇧-click toggles; dragging a header moves the whole selection (`moving.ids`), ⌫ deletes all selected. Panning is only two-finger
   scroll / the wheel now. Not clicked live (no clicks from the terminal).
+- **Node editor panning** (2026-12-01, user: scrolling the node editor "super laggy" and it "stops/lags the visual"). The pan was
+  `@State` on `NodeEditorView`: every scroll event re-ran the whole editor body and every card (main thread 100 %, 37-46 ms passes,
+  light mode 75 → 23 fps while panning, Landscape 26 → 21). Now: the pan lives in `NodePan` (@Observable, not view state); only
+  `NodeGridDots`, `NodeWires` and `NodePanLayer` (`content.geometryGroup().offset(pan)`) read it; cards and ports are placed in
+  **graph** coordinates inside that layer (gesture locations stay in the "canvas" = editor space; `view()` / `pan` are for
+  gestures and actions only — **never read `pan` in `body`**). Also: `.geometryGroup()` (the moved subtree's geometry no longer
+  dirties every child), card `.shadow` → two static rounded rects (a real shadow made the window server re-render every card, which
+  delayed drawables: the renderer then sat in `nextDrawable` half the time), the grid Canvas is drawn once a step larger and only
+  offset, ScrubField has no GeometryReader (it re-ran on every move: its proxy follows the global position), the 2 × N
+  `TimelineView`s (live value + meter) are one 30 Hz timer (`NodeLiveStore`) setting per-node `NodeLiveItem`s only when they change,
+  and the hover point is `@ObservationIgnored`. Result (harness, user's 13-node patch): light mode 19-24 → 94-120 fps while panning,
+  passes ~6 ms; Landscape holds the UI throttle's 30 fps. Left: per step, SwiftUI still updates the moved display-list items and
+  the native pop-up buttons' tracking areas (~3-5 ms).
+  **Drags** (2026-12-02, user: same lag for the rubber band, moving nodes, node sliders): each re-ran the whole editor and
+  every card per mouse move (~27 of 120 steps/s applied, 30 fps, 35-40 ms passes; wire drags too). Now: `NodeDrag`
+  (@Observable: `moving`, `marquee` rect, `wire`) is read only by `NodeWires`, `NodeMarquee` and per-node `NodeMoveLayer`s
+  (offset of a dragged card / its ports, `geometryGroup`); the selection lives in `NodeItems` (per-node `NodeItem.selected`,
+  set only when it flips; only `NodeSelectBorder` reads it); the editor body reads `store.v.nodeLayout` (graph **without field
+  values**), cards are `Equatable` on that node (`.equatable()`, closures ignored) and each `NodeFieldRow` binds with
+  `store.binding(\.[nodeValue: id, field: key])` (per-node-per-field tracking key; `NodeCardTitle` reads lo / hi / drum the
+  same way). The sidebar's `NodeAddButton` reads `store.v[\.[nodeDrives: param]]` (it read `store.v.nodes`: every node edit
+  redrew all its buttons). Rule: **in the editor's views never read `store.v.nodes` in a body** (use `graphNow` in actions).
+  Result (harness, light mode): all four drags 30 → 120 fps, every step applied, passes ≤ 6-10 ms; user's Landscape 30-33 →
+  ~54 fps (GPU-bound). `AUDIOWATCH_NODEDRAG=<s>,<move|marquee|scrub|wire|drop>` drives one through the same functions the
+  gestures call (`NodeEditorView.debugDrags`; `drop` = move the first node 150 pt once), printing `MAINBUSY` / `DRAGSTEPS`;
+  works with `AUDIOWATCH_NODES_SNAPSHOT` (a live off-screen window, so incremental updates show). `AUDIOWATCH_NODEPAN=<s>` opens the Nodes panel and pans every editor at 120 Hz from s seconds
+  (`NodeEditorView.debugPans`), printing `MAINBUSY` and `PANSTEPS` (steps applied per second); `=closed` = meter only, panel
+  closed; with `AUDIOWATCH_NODES_SNAPSHOT` it snapshots a panned editor. Real trackpad scrolling / mouse drags not tried (no input from here).
 - **LFO sync** (2026-11-25): LFO fields `sync` (Free / Music tempo) + `beats` (index into `NodeKind.lfoBeats`, ¼ beat … 8 bars; a bar
   = 4 beats from wherever the tracker started, no downbeats). Synced: runs at the tracked BPM and is pulled onto
   `Analyzer.beatClock` (continuous tracker position at the lookahead; jumps > 0.2 cycle taken at once). Checked with a 124 BPM WAV:
@@ -902,7 +949,7 @@ from the 11-14/15 session plus: mode renamed Ferrofluid (Band slider removed, sh
 reset on sliders and labels, preset stepping (← / →, chevrons), Nodes as a bottom panel, hints removed under the mode / warp / media controls,
 Mode above Quick controls. `StickmenViz.swift.disabled` is a leftover of an undone session (doesn't compile: its `stick*` settings are gone).
 
-## 2026-11-26: built-in presets = the user's whole preset list (24, uncommitted)
+## 2026-11-26: released v1.49 (Anime mode, layers as 3D cards, shake removed, built-in presets = the user's whole list of 24)
 
 `DefaultPresets.json` regenerated from the user's saved presets + cameras (sorted by name; `imgPath` / `mediaPath` / audio input
 blanked; "Magnets with Fluid" had a Desktop image path). New built-ins: Shibuya Mountains (Anime), Dreamcast V2, Dreamcast Version 1.
@@ -992,6 +1039,37 @@ blotches. Diamond: hinted facet paths for the Rainbow traces + fraction compares
 next burst pushes them out again, so most of 1.4M particles pile up on the borders (glowing frame, 66 ms of blending with the
 user's settings). Parking them until their respawn: 66 → 7 ms but the picture turns into a washed-out light field; respawning
 at once: 28 ms, flat saturated blue. Needs the user's call.
+
+## 2026-12-01 performance pass (uncommitted; harness + A/B stills, not seen live)
+
+User: "performance pass on UI/App level and visualisation level … don't lose visual quality" + the dark sidebar (see Dark UI).
+The user's saved state has **every settings group open** (~150 rows): test the UI with that (`AUDIOWATCH_SETTINGS='{}'` keeps it).
+- **Main thread** (sampled with `sample <pid>` during `AUDIOWATCH_SLIDE`): per slider tick SwiftUI re-lays out and re-renders the
+  window (display-list walk, AppKit constraints / tracking areas, CA commit), even with one small group open (~4.5 ms a tick).
+  Kept: `store.b` bindings (Conventions). No measurable gain (reverted): a fixed-height value label; `explicitAlignment` → nil in
+  PixelStack / RevealLayout.
+- **The drawable wait** (`view.currentDrawable` in `draw`) is ~3 ms a frame at 120 Hz on the main thread (≈ 40 % of its time when
+  idle; more on a 60 Hz screen). Tried and **reverted**: (1) taking it late on the main thread: waits longer, nothing gained;
+  (2) composite + present on a background queue (main thread idle 40-96 % → ~19 %, slider drag ~100 → 78 %): frames reached the
+  screen one refresh later in light modes (Ember Phase audio→screen 28.5 → 36.5 ms: the drawable wait is what paces the loop, and
+  after the audio read it reads the audio a frame early); it also needs `fin.enqueue()` (else the next frame's buffers overwrite
+  bloom / DOF textures before the composite reads them, and the rm pass's frameEvent wait deadlocked the queue for ~5 s);
+  (3) a pump thread that waits for slot + drawable and then has the main thread draw: with a paused MTKView the layer's size must
+  be pushed by hand, and with the sidebar opening at launch drawables came only ~1/s. Not shipped (frame pacing in states that
+  can't be tested here: full screen, overlay, minimise, display change). If retried: needs live testing.
+  `AUDIOWATCH_PERF` lines now have `draw=` (main-thread ms of the draw from after the drawable) and `PRESENT lat=` (audio read →
+  `presentedTime`, ms); measure latency with those, alternating builds.
+- **Anime** (Shibuya Mountains 61 → 78 fps at 3600×2250; anime pass 13.1 → 8.9 ms; `AUDIOWATCH_ANIME_PROFILE=1` prints
+  `ANIMEPROF layers= mips= post=`): the Particles layer was 12.7 of the 20 ms layer pass (built-in preset's settings: res 1843 lines).
+  `anParticles` now skips cells whose particle can't reach the pixel (bounded size + sway + blur; `cov()` is exactly 0 beyond half
+  the blur) before hashing, and each particle by its own bound: styles 0/3/4/5 byte-identical, 1/2 differ in a few pixels by one
+  level (108-114 dB). The Old-anime paper texture (fbm + fine noise, a fixed picture moved only by the gate weave) is drawn once
+  per output size into `paperTex` (r16Float, `anPaperFrag`) and sampled: post 4.65 → 2.8 ms (78-85 dB). The ink lines are ~1.3 ms
+  more (per drawing: not cached). No gain (reverted): compiling only the used layer kinds (−2 %), sharing vnoise's corner hashes.
+  Note: `AUDIOWATCH_PRESET` overrides `AUDIOWATCH_SETTINGS` (layer edits in SETTINGS did nothing): pass a whole look in SETTINGS.
+- Measured, nothing exact to win: DOF gathers (Centre ~3 ms, Depth 2.6-4.2 ms: texture-bound, already tuned), composite (already
+  specialised), `Analyzer.blendTiers` (~2.5 % CPU). Anime is not deterministic with Cuts / Impact on (A/B with both 0); City
+  differs from itself at ~82 dB run to run.
 
 ## 2026-11-24/25 performance pass (uncommitted; A/B-verified in the harness with exact stills, not seen live)
 

@@ -982,8 +982,10 @@ final class SettingsStore {
     // MARK: per-setting observation
     // Observation tracks `s` as one property, so a view that reads any setting through `store.s` is redrawn when *any*
     // setting changes: one slider tick re-ran and re-laid out the whole settings panel (~150 rows, main thread 100 %
-    // busy, the picture stuttered). Views read settings through `store.v.<name>` (and bind `$store.v.<name>`) instead:
-    // that tracks only the settings they read. Writes still go to `s` (saving, the renderer and other code use it as before).
+    // busy, the picture stuttered). Views read settings through `store.v.<name>` and bind controls with `store.b.<name>`
+    // instead: that tracks only the settings they read. (`$store.v.<name>` works too, but making that binding reads the
+    // value in the view that builds the row, so the whole group around it is redrawn on every change.) Writes still go
+    // to `s` (saving, the renderer and other code use it as before).
 
     /// The settings as views should read them (per-setting change tracking). Writable: `store.v.glow = 1` sets `s`.
     var v: SettingsFields {
@@ -1000,6 +1002,8 @@ final class SettingsStore {
         _$observationRegistrar.access(self, keyPath: \.[field: kp as AnyKeyPath])
         return _s[keyPath: kp]
     }
+    /// The setting's value without registering a read (no view is redrawn for it).
+    fileprivate func peek<T>(_ kp: KeyPath<VizSettings, T>) -> T { _s[keyPath: kp] }
     fileprivate func read<T>(_ kp: KeyPath<VizSettings, T>) -> T {
         if watched[kp] == nil { watched[kp] = { _, _ in true } }   // can't compare: changes with any setting
         _$observationRegistrar.access(self, keyPath: \.[field: kp as AnyKeyPath])
@@ -1273,6 +1277,14 @@ final class AppState {
         showSettings = true
         showIntro = true
     }
+    /// The "what's new" overlay (`ChangelogOverlay`): once after an update, or from soundwatch ▸ What's New….
+    var showChangelog = false
+
+    func startChangelog() {
+        overlay = false
+        showIntro = false
+        showChangelog = true
+    }
     var frozen = false
     /// Overlay mode: only the canvas, floating above other windows: no HUD, sidebar, window buttons or shadow.
     /// Not saved (the app always starts as a normal window); entered with T or the Window toggle, left only with Esc.
@@ -1318,6 +1330,30 @@ extension VizSettings {
 }
 
 /// `store.v`: reads a setting and tracks only that setting (see `SettingsStore.v`); writes go to `store.s`.
+/// Bindings to single settings for controls: `store.b.glow`. Unlike `$store.v.glow`, creating one doesn't count as
+/// reading the setting (a `Binding` reads its value once when it's made), so the view that builds a row isn't redrawn
+/// when the setting changes; only the control that shows the value (it reads it in its own body) is.
+@dynamicMemberLookup
+struct SettingsBindings {
+    unowned let store: SettingsStore
+    subscript<T: Equatable>(dynamicMember kp: WritableKeyPath<VizSettings, T>) -> Binding<T> { store.binding(kp) }
+}
+
+extension SettingsStore {
+    var b: SettingsBindings { SettingsBindings(store: self) }
+
+    func binding<T: Equatable>(_ kp: WritableKeyPath<VizSettings, T>) -> Binding<T> {
+        let first = FirstRead()
+        return Binding(get: { [unowned self] in
+            // the first read is the Binding's own (at creation): untracked; the control's reads are tracked
+            if first.on { first.on = false; return self.peek(kp) }
+            return self.read(kp)
+        }, set: { [unowned self] in self.s[keyPath: kp] = $0 })
+    }
+}
+
+private final class FirstRead { var on = true }
+
 @dynamicMemberLookup
 struct SettingsFields {
     unowned let store: SettingsStore
@@ -1336,4 +1372,6 @@ struct SettingsFields {
         get { store.read(kp) }
         nonmutating set { store.s[keyPath: kp] = newValue }
     }
+    /// Read-only key paths with arguments (e.g. `\.[nodeValue: id, field: "rate"]`), tracked on their own.
+    subscript<T: Equatable>(_ kp: KeyPath<VizSettings, T>) -> T { store.read(kp) }
 }

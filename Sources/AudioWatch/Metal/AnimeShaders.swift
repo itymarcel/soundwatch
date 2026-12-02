@@ -863,18 +863,38 @@ static float4 anParticles(Ctx c, constant ANU& U) {
         float drift = s == 3 ? 0.3 : s >= 4 ? 0.03 : 0.12;
         float2 q = c.p + float2(c.panX * (k - 1.0), 0.0) - float2(U.time.z * drift * k + c.t * 0.01, -fall * c.t);
         int2 ci = int2(floor(q / cs));
+        float amp = s == 4 ? 0.35 : s == 3 ? 0.0 : 0.18;
+        // How far from its centre a particle can touch a pixel (`reach`, its size and blur bounded from above): beyond
+        // it the coverage is exactly 0 (cov() is 0 from half the blur width on) and the glows are below e^-30. Cells
+        // whose particle can't come that close (its centre stays within the middle half of the cell, plus the sway)
+        // are skipped before any hashing: most pixels only need 1–4 of the 9 cells. The picture is unchanged.
+        float sizeM = cs * 0.2, blurM = c.px + (L == 2 ? sizeM * 0.35 : 0.0);
+        float reachM = s == 0 ? sizeM + 0.5 * blurM
+                     : s == 1 ? 1.15 * sizeM + 0.5 * blurM
+                     : s == 2 ? 0.55 * sizeM + 0.5 * (blurM + 0.15 * sizeM)
+                     : s == 3 ? 3.0 * sizeM + max(c.px * 0.35, sizeM * 0.04) + 0.5 * blurM
+                     : s == 4 ? 30.0 * 0.35 * sizeM : 30.0 * max(sizeM * 0.12, c.px * 0.8);
+        float cellReach = (reachM + cs * amp * 1.4143) * 1.001 + 1e-6;
         for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
             int2 kk = ci + int2(i, j);
+            float2 gap = max(max((float2(kk) + 0.25) * cs - q, q - (float2(kk) + 0.75) * cs), 0.0);
+            if (dot(gap, gap) >= cellReach * cellReach) continue;
             int2 hk = kk + int2(L * 977, L * 613);
             float h = hash2(hk);
             if (h > dens) continue;
             float ph = hash2(hk + 7) * TAU;
             float2 base = (float2(kk) + 0.5 + (float2(hash2(hk + 3), hash2(hk + 5)) - 0.5) * 0.5) * cs;
-            float amp = s == 4 ? 0.35 : s == 3 ? 0.0 : 0.18;
             float2 sw = float2(sin(c.t * 1.3 * (s == 4 ? 0.4 : 1.0) + ph), cos(c.t * 0.9 * (s == 4 ? 0.4 : 1.0) + ph * 1.3)) * cs * amp;
             float2 d = q - base - sw;
             float size = cs * (0.12 + 0.08 * hash2(hk + 9));
             float blur = c.px + (L == 2 ? size * 0.35 : 0.0);
+            // the same bound with this particle's own size (each shape's distance is ≥ |d| minus it)
+            float reach = s == 0 ? size + 0.5 * blur
+                        : s == 1 ? 1.15 * size + 0.5 * blur
+                        : s == 2 ? 0.55 * size + 0.5 * (blur + 0.15 * size)
+                        : s == 3 ? 3.0 * size + max(c.px * 0.35, size * 0.04) + 0.5 * blur
+                        : s == 4 ? 30.0 * 0.35 * size : 30.0 * max(size * 0.12, c.px * 0.8);
+            if (dot(d, d) >= reach * reach * 1.002 + 1e-12) continue;
             float fade = L == 0 ? 0.65 : 1.0;
             if (s == 0 || s == 1) {
                 float a = ph + c.t * (0.8 + h);
@@ -2093,7 +2113,16 @@ static float4 catmull(texture2d<float> t, float2 uv, float2 size) {
 
 static float lumaAt(texture2d<float> t, float2 uv) { return luma(t.sample(anLin, uv).rgb); }
 
-fragment float4 anPostFrag(ANOut in [[stage_in]], constant ANU& U [[buffer(0)]], texture2d<float> src [[texture(0)]]) {
+/// Old anime's paper and brush texture: a fixed picture (it only moves with the gate weave), so it's drawn once per
+/// output size into a texture (AnimeGPU.paperTex) instead of 5 noise lookups per pixel every frame (~40 % of the post
+/// pass with Old anime on). `S` = output size in pixels.
+fragment float anPaperFrag(ANOut in [[stage_in]], constant float2& S [[buffer(0)]]) {
+    float2 uv = in.position.xy / S;
+    return 0.06 * (fbm(uv * float2(9.0, 6.0) + 3.0) - 0.5) + 0.03 * (vnoise(uv * float2(300.0, 40.0)) - 0.5);
+}
+
+fragment float4 anPostFrag(ANOut in [[stage_in]], constant ANU& U [[buffer(0)]], texture2d<float> src [[texture(0)]],
+                           texture2d<float> paper [[texture(1)]]) {
     float2 outS = U.outp.xy;
     float2 uv = in.position.xy / outS;
     float film = U.post.x;
@@ -2139,7 +2168,7 @@ fragment float4 anPostFrag(ANOut in [[stage_in]], constant ANU& U [[buffer(0)]],
         col.rgb = mix(col.rgb, float3(l2), 0.08 * old);
         col.rgb = mix(col.rgb, col.rgb * float3(1.06, 0.98, 0.9) + float3(0.05, 0.03, 0.06) * (1.0 - l2) * col.a, old);
         // the painted background's paper and brush texture
-        col.rgb *= 1.0 + old * (0.06 * (fbm(uv * float2(9.0, 6.0) + 3.0) - 0.5) + 0.03 * (vnoise(uv * float2(300.0, 40.0)) - 0.5));
+        col.rgb *= 1.0 + old * paper.sample(anLin, uv).r;   // anPaperFrag
         // red halation round the lights
         col.rgb += max(blur - 0.5, 0.0) * float3(1.0, 0.42, 0.22) * 0.9 * old;
         // flicker, light leaks, dust and scratches

@@ -5,6 +5,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" Resources/Info.plist)
+# the "what's new" overlay needs this version's entry (Sources/AudioWatch/Changelog.swift)
+grep -q "version: \"$VERSION\"" Sources/AudioWatch/Changelog.swift \
+    || { echo "No changelog entry for $VERSION in Sources/AudioWatch/Changelog.swift"; exit 1; }
 ./build.sh --universal
 ZIP="build/soundwatch-$VERSION.zip"
 rm -f "$ZIP"

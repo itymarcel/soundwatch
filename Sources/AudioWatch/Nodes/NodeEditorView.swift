@@ -27,6 +27,112 @@ extension NodeCategory {
     }
 }
 
+/// What a drag in the editor changes on every mouse move, kept out of `NodeEditorView`'s state like the pan: only the
+/// wires, the moved cards' offsets and the rubber band read it, so a drag doesn't re-run the editor (and every card).
+@Observable final class NodeDrag {
+    /// Nodes being dragged (the whole selection) and how far.
+    var moving: (ids: Set<UUID>, offset: CGSize)?
+    /// The rubber band's rectangle (canvas space).
+    var marquee: CGRect?
+    /// A wire being dragged from an output: its node and its loose end (canvas space).
+    var wire: (from: UUID, to: CGPoint)?
+    /// Where the rubber band started and the selection it started from (⇧ adds to it).
+    @ObservationIgnored var marqueeStart: (from: CGPoint, base: Set<UUID>)?
+
+    func offset(_ id: UUID) -> CGSize {
+        if let m = moving, m.ids.contains(id) { return m.offset }
+        return .zero
+    }
+}
+
+/// The editor's pan, kept out of `NodeEditorView`'s own state: only the grid, the wires and the offset of the card layer
+/// read it, so scrolling doesn't re-run the editor's body (and every card's) for each scroll event.
+@Observable final class NodePan {
+    var offset = CGSize(width: 40, height: 40)
+    /// The mouse position in the editor (where right-click adds a node). Not observed: it changes on every mouse move
+    /// and nothing draws from it.
+    @ObservationIgnored var hover = CGPoint(x: 200, y: 200)
+}
+
+/// One node's live readout (value text, meter, pinned warning) and whether it's selected. Each is set only when it
+/// changes, so a card's small views redraw only for their own node.
+@Observable final class NodeItem {
+    var text = "–"
+    var meter: Double = 0
+    var pinned = false
+    var selected = false
+}
+
+/// The per-node items and the selection, plus the live readouts of all nodes, refreshed by one 30 Hz timer (was two
+/// `TimelineView`s per card, which kept the main thread busy re-running every card's header whether anything changed
+/// or not). The selection lives here, not in the editor's view state: a change then redraws only the cards whose
+/// `selected` flipped, not the whole editor (a rubber band changed it on every mouse move).
+final class NodeItems {
+    private var items: [UUID: NodeItem] = [:]
+    private var timer: Timer?
+
+    var selection: Set<UUID> = [] {
+        didSet {
+            guard selection != oldValue else { return }
+            for id in oldValue.symmetricDifference(selection) { items[id]?.selected = selection.contains(id) }
+        }
+    }
+
+    func item(_ id: UUID) -> NodeItem {
+        if let i = items[id] { return i }
+        let i = NodeItem()
+        i.selected = selection.contains(id)
+        items[id] = i
+        return i
+    }
+
+    @MainActor func start(store: SettingsStore, engine: VizEngine) {
+        guard timer == nil else { return }
+        let t = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh(store: store, engine: engine) }
+        }
+        RunLoop.main.add(t, forMode: .common)   // keeps running during drags and menu tracking
+        timer = t
+    }
+
+    func stop() { timer?.invalidate(); timer = nil }
+
+    @MainActor private func refresh(store: SettingsStore, engine: VizEngine) {
+        let s = store.s
+        let nodes = s.nodes.nodes
+        if items.count > nodes.count + 8 {   // forget deleted nodes
+            let ids = Set(nodes.map(\.id))
+            items = items.filter { ids.contains($0.key) }
+        }
+        for n in nodes {
+            let active = LayerNodes.active(n, mode: s.mode, layers: s.nodeLayers)
+            let v = engine.nodes.values[n.id]
+            let text: String
+            if s.nodes.enabled, active, let v { text = abs(v) >= 100 ? String(format: "%.0f", v) : String(format: "%.2f", v) } else { text = "–" }
+            // quantised to the meter's pixels, so a value that moves by less doesn't redraw the card
+            let meter = (Self.meter(n, active: active, value: Double(v ?? 0)) * Double(NL.width)).rounded() / Double(NL.width)
+            let pinned = engine.nodes.limited.contains(n.id)
+            let i = item(n.id)
+            if i.text != text { i.text = text }
+            if i.meter != meter { i.meter = meter }
+            if i.pinned != pinned { i.pinned = pinned }
+        }
+    }
+
+    private static func meter(_ n: GraphNode, active: Bool, value v: Double) -> Double {
+        guard active else { return 0 }
+        func span(_ lo: Double, _ hi: Double, _ isLog: Bool) -> Double {
+            let a = isLog ? log(lo) : lo, b = isLog ? log(hi) : hi
+            let x = isLog ? log(max(1e-6, v)) : v
+            return min(1, max(0, (x - a) / (b - a)))
+        }
+        if n.kind == .param, let p = ModParam.byID[n.target] { return span(p.range.lowerBound, p.range.upperBound, p.isLog) }
+        if n.kind == .layer, let p = LayerParam.byID[n.target] { return span(p.range.lowerBound, p.range.upperBound, p.isLog) }
+        if n.kind == .counter { return v - floor(v) }   // the count itself would pin the meter after a second
+        return min(1, max(0, v))
+    }
+}
+
 struct NodeEditorView: View {
     @Bindable var store: SettingsStore
     @Bindable var app: AppState
@@ -37,39 +143,57 @@ struct NodeEditorView: View {
     /// The editor's frame in its window's content view (top-left origin), for the trackpad pan.
     @State private var frameInWindow = CGRect.zero
 
-    @State private var pan = CGSize(width: 40, height: 40)
-    @State private var hover = CGPoint(x: 200, y: 200)
-    @State private var selection: Set<UUID> = []
-    /// Nodes being dragged (the whole selection) and how far.
-    @State private var moving: (ids: Set<UUID>, offset: CGSize)?
-    /// Rubber-band selection on the grid: start / current point (canvas space) and the selection it started from (⇧ adds).
-    @State private var marquee: (from: CGPoint, to: CGPoint, base: Set<UUID>)?
-    @State private var wire: (from: UUID, to: CGPoint)?
+    @State private var panModel = NodePan()
+    @State private var live = NodeItems()
+    @State private var drag = NodeDrag()
+    /// Read it only outside `body` (gestures, actions): a read in `body` makes every pan redraw the whole editor.
+    private var pan: CGSize {
+        get { panModel.offset }
+        nonmutating set { panModel.offset = newValue }
+    }
+    private var selection: Set<UUID> {
+        get { live.selection }
+        nonmutating set { live.selection = newValue }
+    }
     @State private var size = CGSize(width: 900, height: 320)
     @State private var showExamples = false
+    @State private var droppedOnce = false   // AUDIOWATCH_NODEDRAG=…,drop
 
-    private var graph: NodeGraph { store.v.nodes }
+    /// What `body` lays out: the graph without field values, so dragging a node's slider doesn't re-run the editor.
+    private var graph: NodeGraph { store.v.nodeLayout }
+    /// The whole graph, for actions and gestures (not `body`: it changes with every value).
+    private var graphNow: NodeGraph { store.v.nodes }
+
+    /// AUDIOWATCH_NODEPAN: the harness pans every editor through these (same path as a scroll event).
+    @MainActor static var debugPans: [(CGSize) -> Void] = []
+    /// AUDIOWATCH_NODEDRAG: the harness drives a drag (move / marquee / scrub / wire) through these.
+    @MainActor static var debugDrags: [(String, Double) -> Void] = []
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             background
-            wires.allowsHitTesting(false)
-            ForEach(graph.nodes) { n in
-                NodeCard(store: store, app: app, engine: engine, id: n.id, selected: selection.contains(n.id),
-                         onSelect: { tapNode(n.id) },
-                         onMove: { t in dragNode(n.id, t) },
-                         onMoveEnd: { t in commitMove(t) })
-                    .position(center(of: n))
+            NodeWires(graph: graph, pan: panModel, drag: drag).allowsHitTesting(false)
+            // cards and ports sit at their graph positions in one layer that the pan only offsets; a dragged card (and
+            // its ports) only gets an offset (`NodeMoveLayer`), so moving it doesn't re-run the editor or the card
+            NodePanLayer(pan: panModel) {
+                ZStack(alignment: .topLeading) {
+                    ForEach(graph.nodes) { n in
+                        NodeMoveLayer(drag: drag, id: n.id) {
+                            NodeCard(store: store, app: app, item: live.item(n.id), n: n,
+                                     onSelect: { tapNode(n.id) },
+                                     onMove: { t in dragNode(n.id, t) },
+                                     onMoveEnd: { t in commitMove(t) })
+                                .equatable()
+                                .position(center(of: n))
+                        }
+                    }
+                    ForEach(graph.nodes) { n in
+                        NodeMoveLayer(drag: drag, id: n.id) { ports(n) }
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
-            ports
-            if let m = marquee {
-                let r = rect(m.from, m.to)
-                Rectangle().fill(Color.white.opacity(0.06))
-                    .overlay(Rectangle().strokeBorder(Color.white.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
-                    .frame(width: r.width, height: r.height)
-                    .position(x: r.midX, y: r.midY)
-                    .allowsHitTesting(false)
-            }
+            NodeMarquee(drag: drag)
             if graph.nodes.isEmpty {
                 Text("Click + (or right-click) to add nodes, or try \u{201C}Add example patch\u{201D}.\nDrag from a node's output (right dot) to an input (left dot).")
                     .multilineTextAlignment(.center)
@@ -82,7 +206,7 @@ struct NodeEditorView: View {
         }
         .coordinateSpace(.named("canvas"))
         .onContinuousHover(coordinateSpace: .named("canvas")) { phase in
-            if case .active(let p) = phase { hover = p }
+            if case .active(let p) = phase { panModel.hover = p }
         }
         .background(Color(white: 0.075))
         .background(GeometryReader { g in
@@ -101,10 +225,18 @@ struct NodeEditorView: View {
         .background(WindowAccessor { w in window = w })
         .onAppear {
             installKeyMonitor()
+            live.start(store: store, engine: engine)
+            if ProcessInfo.processInfo.environment["AUDIOWATCH_NODEPAN"] != nil {
+                Self.debugPans.append { d in panBy(d) }
+            }
+            if ProcessInfo.processInfo.environment["AUDIOWATCH_NODEDRAG"] != nil {
+                Self.debugDrags.append { what, t in debugDrag(what, t) }
+            }
             DispatchQueue.main.async { takePendingParams() }   // after the size reader has measured the editor
         }
         .onChange(of: app.pendingParamNodes) { _, _ in takePendingParams() }
         .onDisappear {
+            live.stop()
             if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
             if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }
             keyMonitor = nil
@@ -115,36 +247,12 @@ struct NodeEditorView: View {
     // MARK: - Layers
 
     private var background: some View {
-        Canvas { ctx, size in
-            let step: CGFloat = 22
-            let ox = pan.width.truncatingRemainder(dividingBy: step), oy = pan.height.truncatingRemainder(dividingBy: step)
-            var dots = Path()
-            var y = oy - step
-            while y < size.height + step {
-                var x = ox - step
-                while x < size.width + step {
-                    dots.addEllipse(in: CGRect(x: x - 0.9, y: y - 0.9, width: 1.8, height: 1.8))
-                    x += step
-                }
-                y += step
-            }
-            ctx.fill(dots, with: .color(Color(white: 0.28)))
-        }
+        NodeGridDots(pan: panModel, size: size)
         .contentShape(Rectangle())
         // drag on the grid = rubber-band selection (⇧ adds to it); panning is two-finger scroll / the wheel
         .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .named("canvas"))
-            .onChanged { g in
-                if marquee == nil {
-                    marquee = (g.startLocation, g.location, NSEvent.modifierFlags.contains(.shift) ? selection : [])
-                    endTyping()
-                }
-                marquee!.to = g.location
-                let r = rect(marquee!.from, g.location)
-                selection = marquee!.base.union(graph.nodes.filter { n in
-                    r.intersects(CGRect(origin: view(CGPoint(x: n.x, y: n.y)), size: CGSize(width: NL.width, height: NL.height(n.kind))))
-                }.map(\.id))
-            }
-            .onEnded { _ in marquee = nil })
+            .onChanged { g in marqueeTo(from: g.startLocation, g.location) }
+            .onEnded { _ in drag.marquee = nil; drag.marqueeStart = nil })
         .onTapGesture {
             if !NSEvent.modifierFlags.contains(.shift) { selection = [] }
             endTyping()
@@ -180,53 +288,40 @@ struct NodeEditorView: View {
         .help(store.v.mode.hasLayers ? "Drive a value of one of the layers" : "Only in modes with layers (Dreamcast, Anime)")
     }
 
-    private var wires: some View {
-        Canvas { ctx, _ in
-            for l in graph.links {
-                guard let a = node(l.from), let b = node(l.to) else { continue }
-                let p0 = view(NL.outPort(a)), p1 = view(NL.inPort(b, l.port))
-                ctx.stroke(curve(p0, p1), with: .color(a.kind.category.color.opacity(0.8)), lineWidth: 2)
-            }
-            if let w = wire, let a = node(w.from) {
-                ctx.stroke(curve(view(NL.outPort(a)), w.to), with: .color(.white.opacity(0.7)),
-                           style: StrokeStyle(lineWidth: 2, dash: [5, 4]))
-            }
-        }
-    }
-
-    private var ports: some View {
-        ForEach(graph.nodes) { stored in
-            let n = node(stored.id) ?? stored   // follows the card while it's being dragged
+    /// A node's ports, at its stored position (a drag offsets them with the card).
+    private func ports(_ n: GraphNode) -> some View {
+        let active = LayerNodes.active(n, mode: store.v.mode, layers: store.v.nodeLayers)
+        return ZStack(alignment: .topLeading) {
             if n.kind.hasOutput {
                 PortDot(color: n.kind.category.color, filled: graph.links.contains { $0.from == n.id })
-                    .position(view(NL.outPort(n)))
+                    .position(NL.outPort(n))
                     .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("canvas"))
-                        .onChanged { g in wire = (n.id, g.location) }
-                        .onEnded { g in connect(from: n.id, at: g.location); wire = nil })
+                        .onChanged { g in drag.wire = (n.id, g.location) }
+                        .onEnded { g in connect(from: n.id, at: g.location); drag.wire = nil })
                     .help("Drag to an input")
             }
-            let active = LayerNodes.active(n, mode: store.v.mode, layers: store.v.nodeLayers)
             ForEach(n.kind.inputs.indices, id: \.self) { i in
                 let link = graph.link(into: n.id, port: i)
-                PortDot(color: link.flatMap { node($0.from) }?.kind.category.color ?? .gray, filled: link != nil)
+                PortDot(color: link.flatMap { graph.node($0.from) }?.kind.category.color ?? .gray, filled: link != nil)
                     .opacity(active ? 1 : 0.5)
                     .allowsHitTesting(active)
-                    .position(view(NL.inPort(n, i)))
+                    .position(NL.inPort(n, i))
                     .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("canvas"))
                         .onChanged { g in
                             // pulling a connected input detaches the wire and keeps it on the cursor
-                            if wire == nil, let l = graph.link(into: n.id, port: i) {
+                            if drag.wire == nil, let l = graphNow.link(into: n.id, port: i) {
                                 store.v.nodes.links.removeAll { $0 == l }
-                                wire = (l.from, g.location)
-                            } else if let w = wire { wire = (w.from, g.location) }
+                                drag.wire = (l.from, g.location)
+                            } else if let w = drag.wire { drag.wire = (w.from, g.location) }
                         }
                         .onEnded { g in
-                            if let w = wire { connect(from: w.from, at: g.location) }
-                            wire = nil
+                            if let w = drag.wire { connect(from: w.from, at: g.location) }
+                            drag.wire = nil
                         })
                     .help(link == nil ? "Input" : "Drag to disconnect or re-route")
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var toolbar: some View {
@@ -238,7 +333,7 @@ struct NodeEditorView: View {
                 .help("Add a node (or right-click the grid)")
             Button("Add example patch…") { showExamples = true }
                 .help("Ready-made little patches to start from")
-            Toggle("Patch active", isOn: $store.v.nodes.enabled)
+            Toggle("Patch active", isOn: store.b.nodesEnabled)
                 .toggleStyle(.switch)
                 .controlSize(.mini)
             Text("Drag: select · ⇧-click: add / remove · scroll: pan · ⌫: delete selected")
@@ -270,25 +365,13 @@ struct NodeEditorView: View {
 
     // MARK: - Geometry
 
-    private func node(_ id: UUID) -> GraphNode? {
-        guard var n = graph.node(id) else { return nil }
-        if let m = moving, m.ids.contains(id) { n.x += m.offset.width; n.y += m.offset.height }
-        return n
-    }
     private func view(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x + pan.width, y: p.y + pan.height) }
+    /// A card's centre in graph space (the pan layer offsets it).
     private func center(of n: GraphNode) -> CGPoint {
-        let n = node(n.id) ?? n
-        return view(CGPoint(x: n.x + NL.width / 2, y: n.y + NL.height(n.kind) / 2))
+        CGPoint(x: n.x + NL.width / 2, y: n.y + NL.height(n.kind) / 2)
     }
     private func rect(_ a: CGPoint, _ b: CGPoint) -> CGRect {
         CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
-    }
-    private func curve(_ a: CGPoint, _ b: CGPoint) -> Path {
-        let dx = max(40, abs(b.x - a.x) * 0.5)
-        var p = Path()
-        p.move(to: a)
-        p.addCurve(to: b, control1: CGPoint(x: a.x + dx, y: a.y), control2: CGPoint(x: b.x - dx, y: b.y))
-        return p
     }
 
     // MARK: - Editing
@@ -308,15 +391,54 @@ struct NodeEditorView: View {
         endTyping()
     }
 
+    /// Rubber band from `from` to `to` (canvas space): selects the nodes it touches (⇧ at the start: adds to the selection).
+    private func marqueeTo(from: CGPoint, _ to: CGPoint) {
+        if drag.marqueeStart == nil {
+            drag.marqueeStart = (from, NSEvent.modifierFlags.contains(.shift) ? selection : [])
+            endTyping()
+        }
+        guard let start = drag.marqueeStart else { return }
+        let r = rect(start.from, to)
+        drag.marquee = r
+        selection = start.base.union(graphNow.nodes.filter { n in
+            r.intersects(CGRect(origin: view(CGPoint(x: n.x, y: n.y)), size: CGSize(width: NL.width, height: NL.height(n.kind))))
+        }.map(\.id))   // NodeItems only passes on a real change
+    }
+
+    /// AUDIOWATCH_NODEDRAG: one step of a simulated drag at time `t` (s), through the same functions the gestures call.
+    private func debugDrag(_ what: String, _ t: Double) {
+        switch what {
+        case "marquee":
+            marqueeTo(from: CGPoint(x: 20, y: 50), CGPoint(x: 360 + 300 * sin(t * 2), y: 200 + 120 * cos(t * 2)))
+        case "scrub":   // through the same binding as the field's ScrubField
+            guard let n = graphNow.nodes.first(where: { $0.kind.fields.contains { !$0.free && $0.options.isEmpty } }),
+                  let f = n.kind.fields.first(where: { !$0.free && $0.options.isEmpty }) else { return }
+            let r = f.range
+            store.binding(\VizSettings.[nodeValue: n.id, field: f.key]).wrappedValue =
+                r.lowerBound + (r.upperBound - r.lowerBound) * (0.5 + 0.4 * sin(t * 3))
+        case "wire":
+            if let n = graphNow.nodes.first(where: { $0.kind.hasOutput }) {
+                drag.wire = (n.id, CGPoint(x: 400 + 250 * sin(t * 2), y: 160 + 90 * cos(t * 2)))
+            }
+        case "drop":    // once: drag the first node 150 pt right and let go
+            guard let n = graphNow.nodes.first, n.x < 1e5, drag.moving == nil, !droppedOnce else { return }
+            droppedOnce = true
+            dragNode(n.id, CGSize(width: 150, height: 0))
+            commitMove(CGSize(width: 150, height: 0))
+        default:
+            if let n = graphNow.nodes.first { dragNode(n.id, CGSize(width: 90 * sin(t * 2), height: 40 * sin(t * 4))) }
+        }
+    }
+
     /// Dragging a node's header moves the whole selection; a node outside it becomes the selection (⇧: joins it).
     private func dragNode(_ id: UUID, _ t: CGSize) {
-        if moving == nil {
+        if drag.moving == nil {
             if !selection.contains(id) {
                 if NSEvent.modifierFlags.contains(.shift) { selection.insert(id) } else { selection = [id] }
             }
             endTyping()
         }
-        moving = (selection, t)
+        drag.moving = (selection, t)
     }
 
     /// ⌫ / ⌦ deletes the selected nodes, unless a number box is being typed in.
@@ -336,16 +458,20 @@ struct NodeEditorView: View {
             let pt = CGPoint(x: p.x, y: cv.isFlipped ? p.y : cv.bounds.height - p.y)
             guard frameInWindow.contains(pt) else { return e }
             let k: CGFloat = e.hasPreciseScrollingDeltas ? 1 : 10
-            pan = CGSize(width: pan.width + e.scrollingDeltaX * k, height: pan.height + e.scrollingDeltaY * k)
-            Renderer.markUIActive()   // the event is swallowed here, so the renderer's own monitor may never see it
+            panBy(CGSize(width: e.scrollingDeltaX * k, height: e.scrollingDeltaY * k))
             return nil
         }
     }
 
+    private func panBy(_ d: CGSize) {
+        pan = CGSize(width: pan.width + d.width, height: pan.height + d.height)
+        Renderer.markUIActive()   // the event is swallowed here, so the renderer's own monitor may never see it
+    }
+
     private func add(_ kind: NodeKind, values: [String: Double], atCursor: Bool, target: String? = nil, layer: UUID? = nil) {
         // from the + button: the middle of the visible grid, stepping down-right so several adds don't stack
-        let step = CGFloat(graph.nodes.count % 6) * 22
-        let at = atCursor ? hover : CGPoint(x: size.width / 2 - NL.width / 2 + step, y: size.height / 2 - 40 + step)
+        let step = CGFloat(graphNow.nodes.count % 6) * 22
+        let at = atCursor ? panModel.hover : CGPoint(x: size.width / 2 - NL.width / 2 + step, y: size.height / 2 - 40 + step)
         var n = GraphNode(kind: kind, x: at.x - pan.width - 20, y: at.y - pan.height - 12, values: values)
         if kind == .param { n.target = "size" }
         if let target { n.target = target }
@@ -374,9 +500,10 @@ struct NodeEditorView: View {
         let w = Double(NL.width), h = Double(NL.height(kind))
         let cx = Double(size.width / 2 - pan.width) - w / 2, cy = Double(size.height / 2 - pan.height) - h / 2
         let view = CGRect(x: -pan.width, y: -pan.height, width: size.width, height: size.height)
+        let nodes = graphNow.nodes
         func free(_ x: Double, _ y: Double) -> Bool {
             let r = CGRect(x: x - 12, y: y - 12, width: w + 24, height: h + 24)
-            return !graph.nodes.contains { r.intersects(CGRect(x: $0.x, y: $0.y, width: w, height: Double(NL.height($0.kind)))) }
+            return !nodes.contains { r.intersects(CGRect(x: $0.x, y: $0.y, width: w, height: Double(NL.height($0.kind)))) }
         }
         var best: (CGPoint, Double)?
         for gy in -4...4 { for gx in -4...4 {
@@ -396,8 +523,8 @@ struct NodeEditorView: View {
 
     /// Adds an example below whatever is already there, switches the patch on and scrolls to it.
     private func addExample(_ patch: ExamplePatch) {
-        let x = graph.nodes.map(\.x).min() ?? 0
-        let y = graph.nodes.map { $0.y + Double(NL.height($0.kind)) + 40 }.max() ?? 0
+        let x = graphNow.nodes.map(\.x).min() ?? 0
+        let y = graphNow.nodes.map { $0.y + Double(NL.height($0.kind)) + 40 }.max() ?? 0
         let built = patch.build(x: x, y: y)
         var g = store.v.nodes
         g.nodes += built.nodes
@@ -415,19 +542,20 @@ struct NodeEditorView: View {
     }
 
     private func commitMove(_ t: CGSize) {
-        guard let m = moving else { return }
+        guard let m = drag.moving else { return }
         var nodes = store.v.nodes.nodes
         for i in nodes.indices where m.ids.contains(nodes[i].id) {
             nodes[i].x += t.width
             nodes[i].y += t.height
         }
         store.v.nodes.nodes = nodes
-        moving = nil
+        drag.moving = nil
     }
 
     /// Connects `from` to the input under `p`: the nearest port, or the first free input of the node under it.
     private func connect(from: UUID, at p: CGPoint) {
         var best: (id: UUID, port: Int, d: CGFloat)?
+        let graph = graphNow
         for n in graph.nodes where n.id != from && !n.kind.inputs.isEmpty && LayerNodes.active(n, mode: store.v.mode, layers: store.v.nodeLayers) {
             for i in n.kind.inputs.indices {
                 let q = view(NL.inPort(n, i))
@@ -450,17 +578,126 @@ struct NodeEditorView: View {
     /// True if `a`'s output already flows (directly or not) into `b`: connecting b → a would make a loop.
     private func reaches(_ a: UUID, _ b: UUID) -> Bool {
         if a == b { return true }
+        let links = graphNow.links
         var stack = [a], seen: Set<UUID> = []
         while let x = stack.popLast() {
             if x == b { return true }
             guard seen.insert(x).inserted else { continue }
-            stack += graph.links.filter { $0.from == x }.map(\.to)
+            stack += links.filter { $0.from == x }.map(\.to)
         }
         return false
     }
 }
 
 // MARK: - Pieces
+
+/// Offsets its content by the pan. Only this body reads the pan, so a scroll step changes one offset; the content (built
+/// by the editor) is passed in unchanged and isn't re-evaluated.
+private struct NodePanLayer<Content: View>: View {
+    let pan: NodePan
+    @ViewBuilder let content: Content
+    var body: some View { content.geometryGroup().offset(pan.offset) }
+}
+
+/// Offsets one node's card (or its ports) while it's being dragged; the content isn't re-evaluated.
+private struct NodeMoveLayer<Content: View>: View {
+    let drag: NodeDrag
+    let id: UUID
+    @ViewBuilder let content: Content
+    var body: some View { content.geometryGroup().offset(drag.offset(id)) }
+}
+
+/// The rubber band.
+private struct NodeMarquee: View {
+    let drag: NodeDrag
+    var body: some View {
+        if let r = drag.marquee {
+            Rectangle().fill(Color.white.opacity(0.06))
+                .overlay(Rectangle().strokeBorder(Color.white.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+                .frame(width: r.width, height: r.height)
+                .position(x: r.midX, y: r.midY)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+/// The dotted grid, shifted with the pan: drawn once a step larger than the editor on every side and only offset by
+/// the pan modulo the grid step (redrawing ~1000 dots on every scroll step was a good part of a pan's cost).
+private struct NodeGridDots: View {
+    let pan: NodePan
+    let size: CGSize
+    var body: some View {
+        let o = pan.offset, step = NodeGridCanvas.step
+        Color.clear.overlay(alignment: .topLeading) {
+            NodeGridCanvas(size: CGSize(width: size.width + 2 * step, height: size.height + 2 * step))
+                .offset(x: Self.wrap(o.width) - step, y: Self.wrap(o.height) - step)
+        }
+    }
+
+    private static func wrap(_ v: CGFloat) -> CGFloat {
+        let r = v.truncatingRemainder(dividingBy: NodeGridCanvas.step)
+        return r < 0 ? r + NodeGridCanvas.step : r
+    }
+}
+
+private struct NodeGridCanvas: View {
+    static let step: CGFloat = 22
+    let size: CGSize
+    var body: some View {
+        Canvas { ctx, size in
+            let step = Self.step
+            var dots = Path()
+            var y: CGFloat = 0
+            while y <= size.height {
+                var x: CGFloat = 0
+                while x <= size.width {
+                    dots.addEllipse(in: CGRect(x: x - 0.9, y: y - 0.9, width: 1.8, height: 1.8))
+                    x += step
+                }
+                y += step
+            }
+            ctx.fill(dots, with: .color(Color(white: 0.28)))
+        }
+        .frame(width: size.width, height: size.height)
+        .allowsHitTesting(false)
+    }
+}
+
+/// The links between nodes (and the wire being dragged, whose end is in editor space), drawn in editor space.
+private struct NodeWires: View {
+    let graph: NodeGraph
+    let pan: NodePan
+    let drag: NodeDrag
+
+    var body: some View {
+        let o = pan.offset, moving = drag.moving, wire = drag.wire
+        Canvas { ctx, _ in
+            func node(_ id: UUID) -> GraphNode? {
+                guard var n = graph.node(id) else { return nil }
+                if let m = moving, m.ids.contains(id) { n.x += m.offset.width; n.y += m.offset.height }
+                return n
+            }
+            func view(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x + o.width, y: p.y + o.height) }
+            for l in graph.links {
+                guard let a = node(l.from), let b = node(l.to) else { continue }
+                ctx.stroke(curve(view(NL.outPort(a)), view(NL.inPort(b, l.port))),
+                           with: .color(a.kind.category.color.opacity(0.8)), lineWidth: 2)
+            }
+            if let w = wire, let a = node(w.from) {
+                ctx.stroke(curve(view(NL.outPort(a)), w.to), with: .color(.white.opacity(0.7)),
+                           style: StrokeStyle(lineWidth: 2, dash: [5, 4]))
+            }
+        }
+    }
+
+    private func curve(_ a: CGPoint, _ b: CGPoint) -> Path {
+        let dx = max(40, abs(b.x - a.x) * 0.5)
+        var p = Path()
+        p.move(to: a)
+        p.addCurve(to: b, control1: CGPoint(x: a.x + dx, y: a.y), control2: CGPoint(x: b.x - dx, y: b.y))
+        return p
+    }
+}
 
 /// "Add example patch": a short list to pick from. Calls `done` with the choice, or nil for Cancel.
 private struct ExamplePatchDialog: View {
@@ -508,6 +745,29 @@ private struct ExamplePatchDialog: View {
     }
 }
 
+/// A card's live value (with the pinned warning); redraws only when the ticker changes its text.
+private struct NodeLiveValue: View {
+    let live: NodeItem
+    var body: some View {
+        let pinned = live.pinned
+        HStack(spacing: 3) {
+            if pinned { Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 8)) }
+            Text(live.text).font(.system(size: 10).monospacedDigit())
+        }
+        .foregroundStyle(pinned ? AnyShapeStyle(Color.yellow) : AnyShapeStyle(.secondary))
+        .help(pinned ? "Pinned at the end of its range: lower Amount, or put a Map range before it." : "")
+    }
+}
+
+/// The level bar along the bottom of a card's header.
+private struct NodeLiveMeter: View {
+    let live: NodeItem
+    let color: Color
+    var body: some View {
+        Rectangle().fill(color).frame(width: NL.width * CGFloat(live.meter), height: 3)
+    }
+}
+
 private struct PortDot: View {
     let color: Color
     let filled: Bool
@@ -523,102 +783,96 @@ private struct PortDot: View {
     }
 }
 
-private struct NodeCard: View {
-    @Bindable var store: SettingsStore
-    @Bindable var app: AppState
-    let engine: VizEngine
-    let id: UUID
-    let selected: Bool
+/// A node's card. It gets its node without field values (`n`, from the editor's layout) and is `Equatable` on that, so
+/// it's redrawn only when its own kind / target / layer / place changes; each field row reads only its own value, so
+/// dragging a slider redraws only that slider (it used to re-run the whole editor and every card on each move).
+private struct NodeCard: View, Equatable {
+    let store: SettingsStore
+    let app: AppState
+    let item: NodeItem
+    let n: GraphNode
     let onSelect: () -> Void
     let onMove: (CGSize) -> Void
     let onMoveEnd: (CGSize) -> Void
 
-    private var index: Int? { store.v.nodes.nodes.firstIndex { $0.id == id } }
+    static func == (a: NodeCard, b: NodeCard) -> Bool { a.n == b.n && a.item === b.item }
+
+    private var id: UUID { n.id }
+
+    /// Changes this node in the store (looked up now: the card may be older than the last change to the list).
+    private func edit(_ f: (inout GraphNode) -> Void) {
+        if let i = store.v.nodes.nodes.firstIndex(where: { $0.id == id }) { f(&store.v.nodes.nodes[i]) }
+    }
 
     var body: some View {
-        if let i = index {
-            let n = store.v.nodes.nodes[i]
-            let color = n.kind.category.color
-            // a Layer node outside a mode with layers (or whose layer is gone) is shown dimmed and can only be moved
-            let active = LayerNodes.active(n, mode: store.v.mode, layers: store.v.nodeLayers)
+        let color = n.kind.category.color
+        // a Layer node outside a mode with layers (or whose layer is gone) is shown dimmed and can only be moved
+        let active = LayerNodes.active(n, mode: store.v.mode, layers: store.v.nodeLayers)
+        VStack(spacing: 0) {
+            header(color)
             VStack(spacing: 0) {
-                header(n, color)
-                VStack(spacing: 0) {
-                    ForEach(Array(n.kind.inputs.enumerated()), id: \.offset) { _, name in
-                        Text(name).font(.system(size: 10)).foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 12)
-                            .frame(height: NL.row)
-                    }
-                    if n.kind == .param { targetPicker(i).frame(height: NL.row) }
-                    if n.kind == .layer {
-                        layerPicker(i).frame(height: NL.row)
-                        layerValuePicker(i).frame(height: NL.row)
-                    }
-                    ForEach(n.kind.fields, id: \.key) { f in
-                        // in Set mode the input spans the whole range, so Amount has no effect; a synced LFO ignores Rate
-                        let idle = (n.kind.category == .output && f.key == "amount" && n.value("mode") >= 0.5)
-                            || (n.kind == .lfo && f.key == "rate" && n.value("sync") >= 0.5)
-                        let ignored = n.kind == .lfo && f.key == "beats" && n.value("sync") < 0.5
-                        fieldRow(i, f).frame(height: NL.row)
-                            .opacity(idle || ignored ? 0.35 : 1)
-                            .allowsHitTesting(!idle)
-                    }
+                ForEach(Array(n.kind.inputs.enumerated()), id: \.offset) { _, name in
+                    Text(name).font(.system(size: 10)).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 12)
+                        .frame(height: NL.row)
                 }
-                .padding(.vertical, NL.pad)
-                .padding(.horizontal, 8)
-                .allowsHitTesting(active)
+                if n.kind == .param { targetPicker.frame(height: NL.row) }
+                if n.kind == .layer {
+                    layerPicker.frame(height: NL.row)
+                    layerValuePicker.frame(height: NL.row)
+                }
+                ForEach(n.kind.fields, id: \.key) { f in
+                    NodeFieldRow(store: store, app: app, n: n, field: f)
+                }
             }
-            .opacity(active ? 1 : 0.5)
-            .frame(width: NL.width, height: NL.height(n.kind), alignment: .top)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Color(white: 0.14)))
-            .overlay(RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(selected ? Color.white.opacity(0.8) : color.opacity(0.35), lineWidth: selected ? 1.5 : 1))
-            .shadow(color: .black.opacity(0.4), radius: 6, y: 2)
-            .onTapGesture { onSelect() }
-            .contextMenu {
-                if active {
-                    Button("Duplicate") {
-                        var c = n
-                        c.id = UUID(); c.x += 24; c.y += 24
-                        store.v.nodes.nodes.append(c)
-                    }
-                    Button("Disconnect") { store.v.nodes.links.removeAll { $0.from == id || $0.to == id } }
-                    Divider()
+            .padding(.vertical, NL.pad)
+            .padding(.horizontal, 8)
+            .allowsHitTesting(active)
+        }
+        .opacity(active ? 1 : 0.5)
+        .frame(width: NL.width, height: NL.height(n.kind), alignment: .top)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color(white: 0.14)))
+        .overlay(NodeSelectBorder(item: item, color: color))
+        // a cheap stand-in for a blurred drop shadow: a real `.shadow` made the window server re-render every card
+        // each time one moved or its live value changed (panning ran at ~70 instead of ~100 fps)
+        .background(
+            ZStack {
+                RoundedRectangle(cornerRadius: 11).fill(Color.black.opacity(0.16)).padding(-3)
+                RoundedRectangle(cornerRadius: 9.5).fill(Color.black.opacity(0.22)).padding(-1.5)
+            }
+            .offset(y: 2)
+            .allowsHitTesting(false))
+        .onTapGesture { onSelect() }
+        .contextMenu {
+            if active {
+                Button("Duplicate") {
+                    guard var c = store.v.nodes.node(id) else { return }
+                    c.id = UUID(); c.x += 24; c.y += 24
+                    store.v.nodes.nodes.append(c)
                 }
-                Button("Delete", role: .destructive) {
-                    store.v.nodes.links.removeAll { $0.from == id || $0.to == id }
-                    store.v.nodes.nodes.removeAll { $0.id == id }
-                }
+                Button("Disconnect") { store.v.nodes.links.removeAll { $0.from == id || $0.to == id } }
+                Divider()
+            }
+            Button("Delete", role: .destructive) {
+                store.v.nodes.links.removeAll { $0.from == id || $0.to == id }
+                store.v.nodes.nodes.removeAll { $0.id == id }
             }
         }
     }
 
-    private func header(_ n: GraphNode, _ color: Color) -> some View {
+    private func header(_ color: Color) -> some View {
         HStack(spacing: 6) {
             Circle().fill(color).frame(width: 7, height: 7)
-            Text(title(n))
-                .font(.system(size: 11, weight: .semibold))
-                .lineLimit(1)
+            NodeCardTitle(store: store, n: n)
             Spacer(minLength: 4)
-            TimelineView(.animation(minimumInterval: 1 / 30)) { _ in
-                let pinned = engine.nodes.limited.contains(n.id)
-                HStack(spacing: 3) {
-                    if pinned { Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 8)) }
-                    Text(valueText(n)).font(.system(size: 10).monospacedDigit())
-                }
-                .foregroundStyle(pinned ? AnyShapeStyle(Color.yellow) : AnyShapeStyle(.secondary))
-                .help(pinned ? "Pinned at the end of its range: lower Amount, or put a Map range before it." : "")
-            }
+            NodeLiveValue(live: item)
         }
         .padding(.horizontal, 10)
         .frame(height: NL.header)
         .background(color.opacity(0.16))
         .overlay(alignment: .bottomLeading) {
             // live level of this node's output
-            TimelineView(.animation(minimumInterval: 1 / 30)) { _ in
-                Rectangle().fill(color)
-                    .frame(width: NL.width * CGFloat(meter(n)), height: 3)
-            }
+            NodeLiveMeter(live: item, color: color)
         }
         .clipShape(UnevenRoundedRectangle(topLeadingRadius: 8, topTrailingRadius: 8))
         .contentShape(Rectangle())
@@ -630,60 +884,17 @@ private struct NodeCard: View {
               : "Inactive: its layer isn't in this mode. It drives it again in its own mode (Dreamcast or Anime); until then it can only be moved.")
     }
 
-    private func title(_ n: GraphNode) -> String {
-        switch n.kind {
-        case .param: return ModParam.byID[n.target]?.title ?? "Parameter"
-        case .layer:
-            let what = LayerParam.byID[n.target]?.title ?? "Layer"
-            return (LayerNodes.title(n.layer, in: store.v.nodeLayers).map { "\($0) · " } ?? "Missing layer · ") + what
-        case .band:
-            let lo = n.value("lo"), hi = n.value("hi")
-            if lo <= 40 && hi <= 200 { return "Bass" }
-            if lo >= 250 && hi <= 2500 && lo < hi { return "Mids" }
-            if lo >= 3000 { return "Highs" }
-            return n.kind.title
-        case .hit: return ["Kick", "Snare", "Hats"][min(2, max(0, Int(n.value("drum"))))] + " hit"
-        default: return n.kind.title
-        }
-    }
-
-    private func meter(_ n: GraphNode) -> Double {
-        guard LayerNodes.active(n, mode: store.v.mode, layers: store.v.nodeLayers) else { return 0 }
-        let v = Double(engine.nodes.values[n.id] ?? 0)
-        if n.kind == .param, let p = ModParam.byID[n.target] {
-            let lo = p.isLog ? log(p.range.lowerBound) : p.range.lowerBound
-            let hi = p.isLog ? log(p.range.upperBound) : p.range.upperBound
-            let x = p.isLog ? log(max(1e-6, v)) : v
-            return min(1, max(0, (x - lo) / (hi - lo)))
-        }
-        if n.kind == .layer, let p = LayerParam.byID[n.target] {
-            let lo = p.isLog ? log(p.range.lowerBound) : p.range.lowerBound
-            let hi = p.isLog ? log(p.range.upperBound) : p.range.upperBound
-            let x = p.isLog ? log(max(1e-6, v)) : v
-            return min(1, max(0, (x - lo) / (hi - lo)))
-        }
-        if n.kind == .counter { return v - floor(v) }   // the count itself would pin the meter after a second
-        return min(1, max(0, v))
-    }
-
-    private func valueText(_ n: GraphNode) -> String {
-        guard store.v.nodes.enabled, LayerNodes.active(n, mode: store.v.mode, layers: store.v.nodeLayers),
-              let v = engine.nodes.values[n.id] else { return "–" }
-        return abs(v) >= 100 ? String(format: "%.0f", v) : String(format: "%.2f", v)
-    }
-
-    private func targetPicker(_ i: Int) -> some View {
-        let cur = store.v.nodes.nodes[i].target
-        return Menu {
+    private var targetPicker: some View {
+        Menu {
             ForEach(ModParam.groups, id: \.self) { g in
                 Section(g) {
                     ForEach(ModParam.all.filter { $0.group == g }) { p in
-                        Button(p.title) { store.v.nodes.nodes[i].target = p.id }
+                        Button(p.title) { edit { $0.target = p.id } }
                     }
                 }
             }
         } label: {
-            Text(ModParam.byID[cur]?.title ?? "Choose…").font(.system(size: 10))
+            Text(ModParam.byID[n.target]?.title ?? "Choose…").font(.system(size: 10))
         }
         .menuStyle(.borderlessButton)
         .controlSize(.mini)
@@ -691,20 +902,17 @@ private struct NodeCard: View {
     }
 
     /// Which layer a Layer node drives (the current mode's layers, front first).
-    private func layerPicker(_ i: Int) -> some View {
-        let n = store.v.nodes.nodes[i]
+    private var layerPicker: some View {
         let layers = store.v.nodeLayers
         return HStack(spacing: 4) {
             Text("Layer").font(.system(size: 10)).foregroundStyle(.secondary)
             Spacer(minLength: 2)
             Menu {
                 ForEach(Array(layers.enumerated().reversed()), id: \.element.id) { k, l in
-                    Button("\(layers.count - k). \(l.kind.title)") {
-                        if store.v.nodes.nodes.indices.contains(i) { store.v.nodes.nodes[i].layer = l.id }
-                    }
+                    Button("\(layers.count - k). \(l.kind.title)") { edit { $0.layer = l.id } }
                 }
             } label: {
-                Text(LayerNodes.title(n.layer, in: store.v.nodeLayers) ?? "Missing").font(.system(size: 10))
+                Text(LayerNodes.title(n.layer, in: layers) ?? "Missing").font(.system(size: 10))
             }
             .menuStyle(.borderlessButton)
             .controlSize(.mini)
@@ -713,28 +921,91 @@ private struct NodeCard: View {
     }
 
     /// Which of the layer's values it drives.
-    private func layerValuePicker(_ i: Int) -> some View {
-        let cur = store.v.nodes.nodes[i].target
-        return HStack(spacing: 4) {
+    private var layerValuePicker: some View {
+        HStack(spacing: 4) {
             Text("Value").font(.system(size: 10)).foregroundStyle(.secondary)
             Spacer(minLength: 2)
             Menu {
                 ForEach(LayerParam.of(store.v.mode)) { p in
-                    Button(p.title) { if store.v.nodes.nodes.indices.contains(i) { store.v.nodes.nodes[i].target = p.id } }
+                    Button(p.title) { edit { $0.target = p.id } }
                 }
             } label: {
-                Text(LayerParam.byID[cur]?.title ?? "Choose…").font(.system(size: 10))
+                Text(LayerParam.byID[n.target]?.title ?? "Choose…").font(.system(size: 10))
             }
             .menuStyle(.borderlessButton)
             .controlSize(.mini)
             .fixedSize()
         }
     }
+}
 
-    @ViewBuilder private func fieldRow(_ i: Int, _ f: NodeField) -> some View {
-        let binding = Binding<Double>(
-            get: { store.v.nodes.nodes.indices.contains(i) ? store.v.nodes.nodes[i].value(f.key) : f.def },
-            set: { v in if store.v.nodes.nodes.indices.contains(i) { store.v.nodes.nodes[i].values[f.key] = v } })
+/// The selection outline (redrawn only when this card's selection changes).
+private struct NodeSelectBorder: View {
+    let item: NodeItem
+    let color: Color
+    var body: some View {
+        let selected = item.selected
+        RoundedRectangle(cornerRadius: 8)
+            .strokeBorder(selected ? Color.white.opacity(0.8) : color.opacity(0.35), lineWidth: selected ? 1.5 : 1)
+            .allowsHitTesting(false)
+    }
+}
+
+/// A card's title; Band and Drum hit names follow their values, so this reads those (and only those) itself.
+private struct NodeCardTitle: View {
+    let store: SettingsStore
+    let n: GraphNode
+
+    var body: some View {
+        Text(title)
+            .font(.system(size: 11, weight: .semibold))
+            .lineLimit(1)
+    }
+
+    private func value(_ key: String) -> Double { store.v[\VizSettings.[nodeValue: n.id, field: key]] }
+
+    private var title: String {
+        switch n.kind {
+        case .param: return ModParam.byID[n.target]?.title ?? "Parameter"
+        case .layer:
+            let what = LayerParam.byID[n.target]?.title ?? "Layer"
+            return (LayerNodes.title(n.layer, in: store.v.nodeLayers).map { "\($0) · " } ?? "Missing layer · ") + what
+        case .band:
+            let lo = value("lo"), hi = value("hi")
+            if lo <= 40 && hi <= 200 { return "Bass" }
+            if lo >= 250 && hi <= 2500 && lo < hi { return "Mids" }
+            if lo >= 3000 { return "Highs" }
+            return n.kind.title
+        case .hit: return ["Kick", "Snare", "Hats"][min(2, max(0, Int(value("drum"))))] + " hit"
+        default: return n.kind.title
+        }
+    }
+}
+
+/// One field of a card: a slider (ScrubField), a typed number or a menu, bound to just this value of this node.
+private struct NodeFieldRow: View {
+    let store: SettingsStore
+    let app: AppState
+    let n: GraphNode
+    let field: NodeField
+
+    private func value(_ key: String) -> Double { store.v[\VizSettings.[nodeValue: n.id, field: key]] }
+
+    var body: some View {
+        let f = field
+        // in Set mode the input spans the whole range, so Amount has no effect; a synced LFO ignores Rate
+        let idle = (n.kind.category == .output && f.key == "amount" && value("mode") >= 0.5)
+            || (n.kind == .lfo && f.key == "rate" && value("sync") >= 0.5)
+        let ignored = n.kind == .lfo && f.key == "beats" && value("sync") < 0.5
+        control.frame(height: NL.row)
+            .opacity(idle || ignored ? 0.35 : 1)
+            .allowsHitTesting(!idle)
+    }
+
+    @ViewBuilder private var control: some View {
+        let f = field
+        // made untracked (see `SettingsStore.binding`): only the control that shows the value redraws when it changes
+        let binding = store.binding(\VizSettings.[nodeValue: n.id, field: f.key])
         if f.free {
             HStack(spacing: 4) {
                 Text(f.label).font(.system(size: 10)).foregroundStyle(.secondary)
@@ -780,39 +1051,42 @@ private struct ScrubField: View {
         return r.lowerBound + t * (r.upperBound - r.lowerBound)
     }
 
+    /// The field's width: a card's fixed width minus its padding. (A GeometryReader here re-ran on every pan step,
+    /// since its proxy follows the global position.)
+    private static let width = NL.width - 16
+
     var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 4).fill(Color(white: 0.2))
-                RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.12))
-                    .frame(width: max(0, geo.size.width * min(1, max(0, norm(value)))))
-                HStack {
-                    Text(field.label).foregroundStyle(.secondary)
-                    Spacer()
-                    if editing {
-                        NumberBox(field: field, value: $value, app: app, autofocus: true) { editing = false }
-                            .frame(width: 70)
-                    } else {
-                        Text(String(format: field.format, value)).monospacedDigit()
-                    }
+        let width = Self.width
+        ZStack(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 4).fill(Color(white: 0.2))
+            RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.12))
+                .frame(width: max(0, width * min(1, max(0, norm(value)))))
+            HStack {
+                Text(field.label).foregroundStyle(.secondary)
+                Spacer()
+                if editing {
+                    NumberBox(field: field, value: $value, app: app, autofocus: true) { editing = false }
+                        .frame(width: 70)
+                } else {
+                    Text(String(format: field.format, value)).monospacedDigit()
                 }
-                .font(.system(size: 10))
-                .padding(.horizontal, 6)
             }
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 1)
-                .onChanged { g in
-                    if start == nil { start = norm(value) }
-                    let fine = NSEvent.modifierFlags.contains(.option) ? 0.1 : 1
-                    var v = denorm(start! + g.translation.width / geo.size.width * fine)
-                    if field.format.hasPrefix("%.0f") { v = v.rounded() }
-                    value = v
-                }
-                .onEnded { _ in start = nil })
-            .simultaneousGesture(TapGesture(count: 2).onEnded { editing = true })
-            .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
+            .font(.system(size: 10))
+            .padding(.horizontal, 6)
         }
-        .frame(height: 18)
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 1)
+            .onChanged { g in
+                if start == nil { start = norm(value) }
+                let fine = NSEvent.modifierFlags.contains(.option) ? 0.1 : 1
+                var v = denorm(start! + g.translation.width / width * fine)
+                if field.format.hasPrefix("%.0f") { v = v.rounded() }
+                value = v
+            }
+            .onEnded { _ in start = nil })
+        .simultaneousGesture(TapGesture(count: 2).onEnded { editing = true })
+        .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
+        .frame(width: width, height: 18)
         .help("Drag sideways to change (⌥ for fine steps). Double-click to type a value.")
     }
 }

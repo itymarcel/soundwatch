@@ -30,11 +30,11 @@ struct SettingsPanel: View {
             .padding(.leading, 6).padding(.trailing, 4)
 
             FoldSection("Always overwrite", icon: "pin") {
-                Toggle("Overwrite the background", isOn: $store.v.owOn)
+                Toggle("Overwrite the background", isOn: store.b.owOn)
                     .help("While this is on, the background colour and opacity below are used whatever preset or look is loaded. Presets keep their own background; turn this off to see it again.")
                 Group {
                     ColorPicker("Background", selection: rgbBinding(\.owRed, \.owGreen, \.owBlue), supportsOpacity: false)
-                    SliderRow("Opacity", $store.v.owOpacity, 0...1, "%.2f")
+                    SliderRow("Opacity", store.b.owOpacity, 0...1, "%.2f")
                 }
                 .disabled(!store.v.owOn).opacity(store.v.owOn ? 1 : 0.4)
             }
@@ -42,46 +42,46 @@ struct SettingsPanel: View {
             PresetSection(store: store, app: app)
 
             FoldSection("Mode", icon: "square.grid.2x2") {
-                ModePicker(mode: $store.v.mode, app: app)
+                ModePicker(mode: store.b.mode, app: app)
                 if mode == .sphere {
-                    Picker("Layout", selection: $store.v.sphereLayout) {
+                    Picker("Layout", selection: store.b.sphereLayout) {
                         ForEach(SphereLayout.allCases) { Text($0.title).tag($0) }
                     }
                     .controlSize(.small)   // dropdown text at the panel's 11 pt (mini is ~9 pt)
                 } else if mode == .oscilloscope {
-                    Picker("Shape", selection: $store.v.scopeShape) {
+                    Picker("Shape", selection: store.b.scopeShape) {
                         ForEach(ScopeShape.allCases) { Text($0.title).tag($0) }
                     }
                     .controlSize(.small)   // dropdown text at the panel's 11 pt (mini is ~9 pt)
                 }
                 if mode.uses(.style) {
-                    Picker("Style", selection: $store.v.style) {
+                    Picker("Style", selection: store.b.style) {
                         ForEach(DrawStyle.allCases) { Text($0.title).tag($0) }
                     }
                     .pickerStyle(.segmented)
                 }
                 if mode.usesLook {
-                    Picker("Render", selection: $store.v.look) {
+                    Picker("Render", selection: store.b.look) {
                         ForEach(SurfaceLook.allCases) { Text($0.title).tag($0) }
                     }
                     .pickerStyle(.segmented)
                     .help("Lines: wireframe outlines. Chrome: mirror-polished metal reflecting a studio. Fresnel: glassy, glowing rims.")
                 }
                 if mode == .orbs || mode == .ferro || mode == .metaballs || mode == .infinity || (mode.usesLook && store.v.look == .chrome) {
-                    SliderRow("Tint", $store.v.chromeTint, 0...1, "%.2f").node("chromeTint")
+                    SliderRow("Tint", store.b.chromeTint, 0...1, "%.2f").node("chromeTint")
                         .help("0 = pure silver chrome; higher tints the chrome with the palette colours.")
-                    Picker("Reflects", selection: $store.v.chromeEnv) {
+                    Picker("Reflects", selection: store.b.chromeEnv) {
                         ForEach(ChromeEnvironment.allCases) { Text($0.title).tag($0) }
                     }
                     .controlSize(.small)
                     .help("What the chrome reflects (HDR photos): a white studio with neon tubes, a warm wooden studio with coloured lights, a sky at moonrise, or a starry night over the hills.")
-                    SliderRow("Turn", $store.v.chromeTurn, 0...1, "%.2f").node("chromeTurn")
+                    SliderRow("Turn", store.b.chromeTurn, 0...1, "%.2f").node("chromeTurn")
                         .help("Turns the environment around, so different lights and colours land on the chrome. Wire it to an LFO in Nodes for slowly moving reflections.")
-                    SliderRow("Blur", $store.v.chromeBlur, 0...1, "%.2f").node("chromeBlur")
+                    SliderRow("Blur", store.b.chromeBlur, 0...1, "%.2f").node("chromeBlur")
                         .help("0 = sharp mirror; higher = softer, blurrier satin-metal reflections (slightly grainy).")
                 }
                 if mode == .forest {
-                    Picker("Scene", selection: $store.v.landScene) {
+                    Picker("Scene", selection: store.b.landScene) {
                         ForEach(LandscapeScene.allCases) { Text($0.title).tag($0) }
                     }
                     .controlSize(.small)
@@ -89,138 +89,138 @@ struct SettingsPanel: View {
                 }
                 if mode != .dreamcast && mode != .anime { detailRow }   // Dreamcast / Anime: further down, with their own controls
                 if mode == .field {
-                    SliderRow("Springiness", $store.v.fieldSpring, 0...1, "%.2f").node("fieldSpring")
+                    SliderRow("Springiness", store.b.fieldSpring, 0...1, "%.2f").node("fieldSpring")
                         .help("How strongly particles are pulled back to their home spot. Low = slow, lazy return; high = snappy.")
                 }
                 if mode == .membrane {
-                    SliderRow("Tint", $store.v.membraneTint, 0...1, "%.2f").node("membraneTint")
+                    SliderRow("Tint", store.b.membraneTint, 0...1, "%.2f").node("membraneTint")
                         .help("0 = plain grey rubber; higher tints the sheet with the palette (by height).")
-                    SliderRow("Relief", $store.v.membraneRelief, 0...1, "%.2f").node("membraneRelief")
+                    SliderRow("Relief", store.b.membraneRelief, 0...1, "%.2f").node("membraneRelief")
                         .help("Pushes the media layer's picture up through the sheet (bright = high). Needs a media file; set its Blend to Hidden to see only the relief, and add Media blur for smooth shapes.")
                 }
                 if mode == .diamond {
                     SliderRow("Facets", Binding(get: { store.v.diamondFacets }, set: { store.v.diamondFacets = $0.rounded() }), 5...50, "%.0f").node("diamondFacets")
                         .help("How many facets the stone has: from a chunky crystal (5) to a near-brilliant cut (50).")
-                    SliderRow("Movement", $store.v.diamondMove, 0...1, "%.2f").node("diamondMove")
+                    SliderRow("Movement", store.b.diamondMove, 0...1, "%.2f").node("diamondMove")
                         .help("How much the music reshapes the stone. Each side follows its own frequency band: it tilts and pushes out or sinks in; bass stretches the stone taller and nudges it off-centre, treble makes it wider; it also slowly turns and tumbles. 0 = a perfect, still stone.")
-                    SliderRow("Rainbow", $store.v.diamondFire, 0...1, "%.2f").node("diamondFire")
+                    SliderRow("Rainbow", store.b.diamondFire, 0...1, "%.2f").node("diamondFire")
                         .help("How much the light splits into rainbow colours as it passes through the stone, like a prism. 0 = only white sparkle (and about 3× cheaper to draw); higher = coloured flashes and rainbow edges on the facets.")
                 }
                 if mode == .orbs {
-                    SliderRow("Spread", $store.v.orbPress, 0...1, "%.2f").node("orbPress")
+                    SliderRow("Spread", store.b.orbPress, 0...1, "%.2f").node("orbPress")
                         .help("How far a loud band swells its orb out of the big sphere (and how much it grows). 0 = the orbs stay melted into the surface. Reach scales it too.")
-                    SliderRow("Goo", $store.v.orbGoo, 0...1, "%.2f").node("orbGoo")
+                    SliderRow("Goo", store.b.orbGoo, 0...1, "%.2f").node("orbGoo")
                         .help("How much the orbs melt into the sphere and into each other, like metaballs. 0 = separate balls; higher = thick, gooey necks.")
                 }
                 if mode == .ferro {
-                    SliderRow("Magnet", $store.v.ferroSpikes, 0...1, "%.2f").node("ferroSpikes")
+                    SliderRow("Magnet", store.b.ferroSpikes, 0...1, "%.2f").node("ferroSpikes")
                         .help("How strong the electromagnet gets on the bass. Spikes only appear past the critical field, first over the middle of the magnet and spreading outward as it gets stronger; 0 = the fluid only gathers into a smooth mound.")
-                    SliderRow("Splash", $store.v.ferroSplash, 0...1, "%.2f").node("ferroSplash")
+                    SliderRow("Splash", store.b.ferroSplash, 0...1, "%.2f").node("ferroSplash")
                         .help("How hard drum hits jolt the surface (ripples and splashes). 0 = only the magnet moves it.")
                 }
                 if mode == .metaballs {
-                    SliderRow("Magnet", $store.v.mbMagnet, 1...2, "%.2f").node("mbMagnet")
+                    SliderRow("Magnet", store.b.mbMagnet, 1...2, "%.2f").node("mbMagnet")
                         .help("The dial on the device: how hard the music drives the electromagnets. Low = the fluid only leans towards them; high = it is torn into arms that pinch off.")
                     SliderRow("Magnets", Binding(get: { max(3, store.v.mbMagnets) }, set: { store.v.mbMagnets = $0.rounded() }), 3...Double(MetaballsViz.maxCoils), "%.0f").node("mbMagnets")
                         .help("How many electromagnets sit around the glass sphere, spread evenly over a sphere of their own. They split 30 Hz – 17 kHz between them, in a shuffled order around the sphere, so they pull at different moments and from different sides and tear the fluid between them.")
-                    SliderRow("Hold", $store.v.mbHold, 0...1, "%.2f").node("mbHold")
+                    SliderRow("Hold", store.b.mbHold, 0...1, "%.2f").node("mbHold")
                         .help("How long the magnets hold their strength before following the music again. Hits always switch them at once, so the fluid snaps into a new arrangement and stays there. 0 = the coils follow every change of the music.")
-                    SliderRow("Centre pull", $store.v.mbHome, 0.25...0.75, "%.2f").node("mbHome")
+                    SliderRow("Centre pull", store.b.mbHome, 0.25...0.75, "%.2f").node("mbHome")
                         .help("How strongly the fluid wants to float back to the middle of the glass. Without it the magnets drag it out onto the glass and it stays there; high = it only reaches out with arms and snaps back.")
-                    SliderRow("Burst strength", $store.v.mbBurstAmt, 0...2, "%.2f").node("mbBurstAmt")
+                    SliderRow("Burst strength", store.b.mbBurstAmt, 0...2, "%.2f").node("mbBurstAmt")
                         .help("How hard a burst blows the liquid apart and yanks it towards its magnet. It scales with how big the hit is in the music, so harder hits still burst harder. 0 = no bursts.")
-                    SliderRow("Burst threshold", $store.v.mbBurstThr, 0...1, "%.2f").node("mbBurstThr")
+                    SliderRow("Burst threshold", store.b.mbBurstThr, 0...1, "%.2f").node("mbBurstThr")
                         .help("How sudden a hit in a magnet's part of the spectrum must be to set off a burst. Low = most hits burst (and they can come quicker after each other); high = only the hardest hits.")
-                    SliderRow("Coil lag", $store.v.mbLag, 5...200, "%.0f ms").node("mbLag")
+                    SliderRow("Coil lag", store.b.mbLag, 5...200, "%.0f ms").node("mbLag")
                         .help("The coil's time constant L/R: how long its current takes to follow the music. Short = twitchy, every hit snaps the fluid; long = smooth, swelling motion.")
                 }
                 if mode == .infinity {
-                    Picker("Structure", selection: $store.v.infStructure) {
+                    Picker("Structure", selection: store.b.infStructure) {
                         ForEach(InfinityStructure.allCases) { Text($0.title).tag($0) }
                     }
                     .controlSize(.small)
                     .help("What the endless building is made of. Castle: ornate fortress walls (a Mandelbox). Vault: a solid block with chambers and coffers carved into it. Bubbles: round shells nested inside each other, smooth and curvy. City: endless streets of towers below you and an upside-down city above; every tower rises with its own frequency band (Morph). Fold reshapes each of them.")
-                    SliderRow("Fold", $store.v.infFold, 0...1, "%.2f").node("infFold")
+                    SliderRow("Fold", store.b.infFold, 0...1, "%.2f").node("infFold")
                         .help("Reshapes the structure. Castle: big open monuments … dense shattered machinery. Vault: how deep it is carved. Bubbles: how far the bubbles swell into each other. City: low town … skyscrapers.")
                     SliderRow("Depth", Binding(get: { store.v.infCastleDetail }, set: { store.v.infCastleDetail = $0.rounded() }), 5...14, "%.0f")
                         .help("How many times the fractal folds into itself: more = finer detail (and more work for the GPU).")
-                    SliderRow("Morph", $store.v.infMorph, 0...1, "%.2f").node("infMorph")
+                    SliderRow("Morph", store.b.infMorph, 0...1, "%.2f").node("infMorph")
                         .help("How far a kick pushes the fold of the structure before it eases back. City: also how far every tower rises with its band. 0 = a fixed building.")
-                    Picker("Pattern", selection: $store.v.infPattern) {
+                    Picker("Pattern", selection: store.b.infPattern) {
                         ForEach(InfinityPattern.allCases) { Text($0.title).tag($0) }
                     }
                     .controlSize(.small)
                     .help("What is drawn on the walls, each part lighting up with its own frequency band. Seams: coloured bands with bright seams. Contours: fine contour lines on dark stone. Circuit: thin traces like a circuit board. Blocks: flat colour per fold depth, glowing as a whole. Plain: nothing, just the material.")
-                    Picker("Surface", selection: $store.v.infSurface) {
+                    Picker("Surface", selection: store.b.infSurface) {
                         ForEach(InfinitySurface.allCases) { Text($0.title).tag($0) }
                     }
                     .controlSize(.small)
                     .help("What the castle is made of. Solid: matte stone. Reflective: polished, mirroring the rest of the castle and the environment (Reflects / Turn / Blur / Tint above). Glass: see-through, up to three walls deep. Milky glass: frosted and cloudy, thick parts turn opaque.")
-                    Toggle("Speakers", isOn: $store.v.infSpeakers)
+                    Toggle("Speakers", isOn: store.b.infSpeakers)
                         .help("Scatters loudspeaker cones over the walls. Each one listens to its own frequency band and pumps in and out with it.")
                 }
                 if mode == .forest && store.v.landScene == .city {
-                    SliderRow("Camera height", $store.v.cityAlt, 0...1, "%.2f").node("cityAlt")
+                    SliderRow("Camera height", store.b.cityAlt, 0...1, "%.2f").node("cityAlt")
                         .help("How high the camera flies: 0 = at street level between the cars, ~0.3 = in the canyons between the towers, 1 = high over the rooftops.")
-                    SliderRow("Music drive", $store.v.cityDrive, 0...1, "%.2f").node("cityDrive")
+                    SliderRow("Music drive", store.b.cityDrive, 0...1, "%.2f").node("cityDrive")
                         .help("How much the music moves the camera: louder music flies faster, the bass pushes (with Reach), kicks shove it forward. Only the speed changes, not the height or the view. 0 = a steady flight at the Motion speed.")
-                    SliderRow("Architecture", $store.v.cityArch, 0...1, "%.2f").node("cityArch")
+                    SliderRow("Architecture", store.b.cityArch, 0...1, "%.2f").node("cityArch")
                         .help("How much architectural detail the buildings get: cornices, pilasters, balconies, fire escapes, AC units, corner stones, rusticated bases, floodlit facades, glass fins, rooftop penthouses and water tanks. Higher = more buildings have more of them. 0 = plain facades.")
-                    SliderRow("Gloom", $store.v.cityGloom, 0...1, "%.2f").node("cityGloom")
+                    SliderRow("Gloom", store.b.cityGloom, 0...1, "%.2f").node("cityGloom")
                         .help("How gloomy the night is: thick haze glowing with the city's light, low clouds, muted colours, fewer lit windows and soft light bouncing between the buildings. 0 = a clear night.")
-                    SliderRow("Haze", $store.v.forMist, 0...1, "%.2f").node("forMist")
+                    SliderRow("Haze", store.b.forMist, 0...1, "%.2f").node("forMist")
                         .help("How thick the night haze is: the city fades into it and every light gets a halo.")
-                    SliderRow("Band light", $store.v.forGlow, 0...1, "%.2f").node("forGlow")
+                    SliderRow("Band light", store.b.forGlow, 0...1, "%.2f").node("forGlow")
                         .help("Every tower listens to its own frequency band: its lit windows climb up the facade like a level meter.")
-                    SliderRow("Light drones", $store.v.cityLights, 0...1, "%.2f").node("cityLights")
+                    SliderRow("Light drones", store.b.cityLights, 0...1, "%.2f").node("cityLights")
                         .help("Coloured lights flying through the streets, each with its own band. They light the facades and throw moving shadows of the buildings. 0 = none.")
-                    SliderRow("Fly-bys", $store.v.cityFlyby, 0...1, "%.2f").node("cityFlyby")
+                    SliderRow("Fly-bys", store.b.cityFlyby, 0...1, "%.2f").node("cityFlyby")
                         .help("How often a light shoots past close to the camera: across the street ahead, overtaking you or coming head-on. Hard hits bring the next one sooner. 0 = never.")
-                    SliderRow("Kick pulses", $store.v.cityPulse, 0...1, "%.2f").node("cityPulse")
+                    SliderRow("Kick pulses", store.b.cityPulse, 0...1, "%.2f").node("cityPulse")
                         .help("Rings of light that kicks send running out along the streets from a crossing ahead. 0 = off.")
-                    SliderRow("Searchlights", $store.v.cityBeams, 0...1, "%.2f").node("cityBeams")
+                    SliderRow("Searchlights", store.b.cityBeams, 0...1, "%.2f").node("cityBeams")
                         .help("Beams from the rooftops sweeping the haze; every beat swings them somewhere new. 0 = none.")
-                    SliderRow("Traffic", $store.v.cityTraffic, 0...1, "%.2f").node("cityTraffic")
+                    SliderRow("Traffic", store.b.cityTraffic, 0...1, "%.2f").node("cityTraffic")
                         .help("Head and tail lights in the streets. The mids make the traffic faster.")
-                    SliderRow("Wet streets", $store.v.cityWet, 0...1, "%.2f").node("cityWet")
+                    SliderRow("Wet streets", store.b.cityWet, 0...1, "%.2f").node("cityWet")
                         .help("How wet the streets are: they mirror the towers, lights and drones. The treble makes the puddles glitter.")
-                    SliderRow("Window reflections", $store.v.cityReflect, 0...1, "%.2f").node("cityReflect")
+                    SliderRow("Window reflections", store.b.cityReflect, 0...1, "%.2f").node("cityReflect")
                         .help("How much the window glass mirrors the city: the towers across the street, lights, drones and traffic. Every pane is set slightly differently, so the mirror image breaks up like real glass. 0 = only a faint sky sheen.")
-                    SliderRow("Reflection blur", $store.v.cityReflBlur, 0...1, "%.2f").node("cityReflBlur")
+                    SliderRow("Reflection blur", store.b.cityReflBlur, 0...1, "%.2f").node("cityReflBlur")
                         .help("How blurry the mirror image in the windows is: 0 = sharp polished glass, 1 = soft, frosted reflections where only the lights stay recognisable.")
-                    SliderRow("Storm", $store.v.cityStorm, 0...1, "%.2f").node("cityStorm")
+                    SliderRow("Storm", store.b.cityStorm, 0...1, "%.2f").node("cityStorm")
                         .help("Lightning on hard snare hits: a flash throws hard shadows of every tower across the city. Higher = more often. 0 = no storm.")
-                    SliderRow("Palette tint", $store.v.forTint, 0...1, "%.2f")
+                    SliderRow("Palette tint", store.b.forTint, 0...1, "%.2f")
                         .help("How much the colour palette tints the windows, street lamps and haze. The drones and neon always use the palette.")
                 }
                 if mode == .forest && store.v.landScene == .forest {
-                    SliderRow("Sun", $store.v.forSun, 0...1, "%.2f").node("forSun")
+                    SliderRow("Sun", store.b.forSun, 0...1, "%.2f").node("forSun")
                         .help("Time of day: 0 = sunrise (low light from the side), 0.5 = noon, 1 = sunset (flying into the low sun).")
-                    SliderRow("Day / night", $store.v.forNight, 0...1, "%.2f").node("forNight")
+                    SliderRow("Day / night", store.b.forNight, 0...1, "%.2f").node("forNight")
                         .help("0 = day, 1 = night: moonlight, a dark blue sky with stars and fireflies over the meadows and the river. In between: dusk.")
-                    SliderRow("Fireflies", $store.v.forFireflies, 0...1, "%.2f").node("forFireflies")
+                    SliderRow("Fireflies", store.b.forFireflies, 0...1, "%.2f").node("forFireflies")
                         .help("How many fireflies fly at night (they only come out as it gets dark). The music moves them: louder = livelier, hits make some of them flash, the bass lifts them. 0 = none.")
-                    SliderRow("Season", $store.v.forSeason, 0...1, label: { forestSeasonLabel(store.v.forSeason) }).node("forSeason")
+                    SliderRow("Season", store.b.forSeason, 0...1, label: { forestSeasonLabel(store.v.forSeason) }).node("forSeason")
                         .help("The day of the year, 1 Jan … 31 Dec. Winter: snow on the ground and the trees, bare broadleaf trees, an icy river and a low sun. Spring: blossom, falling petals, fresh green and flowers in the meadows. Summer: full green. Autumn: the leaves turn yellow, orange and red and the gusts blow them off.")
-                    SliderRow("Weather", $store.v.forWeather, 0...1, "%.2f").node("forWeather")
+                    SliderRow("Weather", store.b.forWeather, 0...1, "%.2f").node("forWeather")
                         .help("Rain, or snowfall when the season is cold enough: overcast sky, rings on the river, wet ground. Louder music makes it pour. 0 = dry.")
-                    SliderRow("Mist", $store.v.forMist, 0...1, "%.2f").node("forMist")
+                    SliderRow("Mist", store.b.forMist, 0...1, "%.2f").node("forMist")
                         .help("How thick the haze in the valleys is: distant hills fade into it.")
-                    SliderRow("Clouds", $store.v.forClouds, 0...1, "%.2f")
-                    SliderRow("Wind", $store.v.forWind, 0...2, "%.2f").node("forWind")
+                    SliderRow("Clouds", store.b.forClouds, 0...1, "%.2f")
+                    SliderRow("Wind", store.b.forWind, 0...2, "%.2f").node("forWind")
                         .help("How hard the music shakes the forest: bass gusts roll across the treetops, the treble makes the leaves flutter and the river ripple. 0 = still.")
-                    SliderRow("Band light", $store.v.forGlow, 0...1, "%.2f").node("forGlow")
+                    SliderRow("Band light", store.b.forGlow, 0...1, "%.2f").node("forGlow")
                         .help("Every tree listens to its own frequency band and lights up with it.")
-                    SliderRow("Birds", $store.v.forBirds, 0...1, "%.2f").node("forBirds")
+                    SliderRow("Birds", store.b.forBirds, 0...1, "%.2f").node("forBirds")
                         .help("Flocks of birds fly up from the trees: a hard hit in the music sets one off, and a hit while they fly makes the flock swerve. Higher = more often and bigger flocks. 0 = no birds.")
-                    SliderRow("Palette tint", $store.v.forTint, 0...1, "%.2f")
+                    SliderRow("Palette tint", store.b.forTint, 0...1, "%.2f")
                         .help("How much the colour palette tints the sunlight, sky and mist. 0 = natural colours.")
                 }
                 if mode == .imageParticles {
                     ImageParticleControls(store: store)
                 }
                 if mode == .glass {
-                    SliderRow("Softness", $store.v.glassSoft, 0...1, "%.2f").node("glassSoft")
+                    SliderRow("Softness", store.b.glassSoft, 0...1, "%.2f").node("glassSoft")
                         .help("Depth of field: rings far in front of or behind the middle go soft.")
                 }
                 if mode == .dreamcast {
@@ -231,52 +231,52 @@ struct SettingsPanel: View {
                     .controlSize(.small)
                     .help("Whose screen it imitates: its colours, pixel shape and (set when picked) its resolution. " + store.v.dcConsole.help)
                     detailRow
-                    SliderRow("CRT style", $store.v.dcCRT, 0...1, "%.2f").node("dcCRT")
+                    SliderRow("CRT style", store.b.dcCRT, 0...1, "%.2f").node("dcCRT")
                         .help("How much it looks like an old tube TV: scanlines (when a console line is a few screen pixels tall), soft glowing pixels, the RGB stripes of the screen, a darker edge and a little noise. 0 = crisp square pixels.")
-                    SliderRow("Warp", $store.v.dcWarp, 0...1, "%.2f").node("dcWarp")
+                    SliderRow("Warp", store.b.dcWarp, 0...1, "%.2f").node("dcWarp")
                         .help("How much the screen bulges like curved glass, with rounded corners. 0 = flat.")
-                    SliderRow("Width", $store.v.dcWidth, 0.1...1, "%.2f").node("dcWidth")
+                    SliderRow("Width", store.b.dcWidth, 0.1...1, "%.2f").node("dcWidth")
                         .help("How wide the screen is, as a share of the window. The picture keeps square pixels: a narrower screen shows less of the scene's width, not a squeezed one.")
-                    SliderRow("Height", $store.v.dcHeight, 0.1...1, "%.2f").node("dcHeight")
+                    SliderRow("Height", store.b.dcHeight, 0.1...1, "%.2f").node("dcHeight")
                         .help("How high the screen is, as a share of the window. Resolution stays the number of lines over this height.")
                 }
                 if mode == .anime {
-                    Picker("Camera", selection: $store.v.anCamStyle) {
+                    Picker("Camera", selection: store.b.anCamStyle) {
                         ForEach(AnimeCamera.allCases) { Text($0.title).tag($0) }
                     }
                     .controlSize(.small)
                     .help("How the camera moves over the layers; each follows by its own Depth (parallax: far mountains crawl, petals in front rush by). Pan = a slow sideways track; Drift = floating to and fro; Push in = a slow zoom towards the middle; Tilt up = from the ground up to the sky. Push in and Tilt up start over with a cut. Zoom / Pan X / Pan Y below frame the shot; dragging, scrolling and panning the window move around the layers in 3D instead.")
-                    SliderRow("Speed", $store.v.anCamSpeed, 0...2, "%.2f").node("anCamSpeed")
+                    SliderRow("Speed", store.b.anCamSpeed, 0...2, "%.2f").node("anCamSpeed")
                         .help("How fast the camera moves (Camera above). The loudness and kicks push it on top.")
-                    SliderRow("Zoom", $store.v.anZoom, 0.1...3, "%.2f").node("anZoom")
+                    SliderRow("Zoom", store.b.anZoom, 0.1...3, "%.2f").node("anZoom")
                         .help("Zooms the shot inside the picture (the layers' own camera; near layers grow faster by their Depth when it pushes in). 1 = normal.")
-                    SliderRow("Pan X", $store.v.anPanX, -1...1, "%.2f").node("anPanX")
+                    SliderRow("Pan X", store.b.anPanX, -1...1, "%.2f").node("anPanX")
                         .help("Moves the shot sideways over the layers: each follows by its Depth (parallax), fixed layers (Depth 0) stay.")
-                    SliderRow("Pan Y", $store.v.anPanY, -1...1, "%.2f").node("anPanY")
+                    SliderRow("Pan Y", store.b.anPanY, -1...1, "%.2f").node("anPanY")
                         .help("Moves the shot up (to the sky) or down (to the ground), with parallax by each layer's Depth.")
-                    SliderRow("3D layer spacing", $store.v.anSpacing, 0...1, "%.2f").node("anSpacing")
+                    SliderRow("3D layer spacing", store.b.anSpacing, 0...1, "%.2f").node("anSpacing")
                         .help("Every layer is a card in 3D, stacked front to back in list order. This pulls them apart: turn the view (drag the picture, scroll to zoom) to see the stack from the side, like a multiplane camera. Seen head-on it looks the same at any spacing. 0 = one flat card.")
-                    SliderRow("Impacts", $store.v.anImpact, 0...1, "%.2f").node("anImpact")
+                    SliderRow("Impacts", store.b.anImpact, 0...1, "%.2f").node("anImpact")
                         .help("Impact frames: on the hardest hits the picture flashes for a few frames into another look (Impact look below). Higher = more often and on softer hits. 0 = never.")
-                    Picker("Impact look", selection: $store.v.anImpactLook) {
+                    Picker("Impact look", selection: store.b.anImpactLook) {
                         ForEach(AnimeImpactLook.allCases) { Text($0.title).tag($0) }
                     }
                     .controlSize(.small)
                     .disabled(store.v.anImpact <= 0.001)
                     .help("What the impact frames look like. Rotate = a different one on every hit: a flickering black-and-white negative, stark ink with speed lines, red ink, a colour negative, a pencil sketch or manga screentone dots.")
-                    SliderRow("Cuts", $store.v.anCuts, 0...1, "%.2f").node("anCuts")
+                    SliderRow("Cuts", store.b.anCuts, 0...1, "%.2f").node("anCuts")
                         .help("The camera cuts to a new framing (closer, wider, off to a side, tilted) on the beat: every 32 beats at low values, every 4 at 1. 0 = one continuous shot.")
-                    Picker("Drawings", selection: $store.v.anFrames) {
+                    Picker("Drawings", selection: store.b.anFrames) {
                         ForEach(AnimeFrames.allCases) { Text($0.title).tag($0) }
                     }
                     .controlSize(.small)
                     .help("How many drawings per second the layers' own animation has. Anime is mostly drawn on twos (12 per second) or threes, while the camera moves smoothly: that's its typical stepped motion. Smooth = a new drawing every frame.")
                     detailRow
-                    SliderRow("Film look", $store.v.anFilm, 0...1, "%.2f").node("anFilm")
+                    SliderRow("Film look", store.b.anFilm, 0...1, "%.2f").node("anFilm")
                         .help("The look of an anime filmed for TV: a soft diffusion glow around bright parts, a little grain and gate weave, warm shadows and slightly faded blacks, darker corners. 0 = clean digital.")
-                    SliderRow("Old anime", $store.v.anRetro, 0...1, "%.2f").node("anRetro")
+                    SliderRow("Old anime", store.b.anRetro, 0...1, "%.2f").node("anRetro")
                         .help("Brings the picture towards hand-drawn cel anime of the 80s / 90s: dark ink outlines that wobble a little with every drawing, flat cel paint, softer SD detail, faded film colours with red halation round the lights, dust, scratches, flicker and the odd warm light leak sweeping across. 0 = clean.")
-                    SliderRow("Letterbox", $store.v.anLetterbox, 0...1, "%.2f").node("anLetterbox")
+                    SliderRow("Letterbox", store.b.anLetterbox, 0...1, "%.2f").node("anLetterbox")
                         .help("Black cinema bars at the top and bottom (1 = a wide 2.39:1 frame).")
                 }
             }
@@ -286,64 +286,64 @@ struct SettingsPanel: View {
             }
 
             FoldSection("Camera", icon: "camera.aperture") {
-                SliderRow("DOF", $store.v.dofAmount, 0...1, "%.2f").node("dofAmount")
+                SliderRow("DOF", store.b.dofAmount, 0...1, "%.2f").node("dofAmount")
                     .help("Depth of field. Shallow focus: the middle of the picture stays sharp, the rest blurs more and more towards the edges, and bright points open into bokeh shapes.")
                 Group {
-                    Picker("Focus", selection: $store.v.dofFocusMode) {
+                    Picker("Focus", selection: store.b.dofFocusMode) {
                         ForEach(DofFocusMode.allCases) { Text($0.title).tag($0) }
                     }
                     .controlSize(.small)
                     .help(store.v.dofFocusMode.help)
                     if store.v.dofFocusMode == .depth {
-                        SliderRow("Distance", $store.v.dofFocus, 0...1) { focusLabel(store.v.dofFocus) }.node("dofFocus")
+                        SliderRow("Distance", store.b.dofFocus, 0...1) { focusLabel(store.v.dofFocus) }.node("dofFocus")
                             .help("Focus distance: left = right at the camera, middle = the subject, right = infinity. Things nearer or farther blur more the further they are from it.")
                     }
-                    SliderRow("Range", $store.v.dofRange, 0...1, "%.2f").node("dofRange")
+                    SliderRow("Range", store.b.dofRange, 0...1, "%.2f").node("dofRange")
                         .help(store.v.dofFocusMode == .depth
                               ? "How deep the sharp zone is: everything this close to the focus distance stays sharp, the blur starts beyond it. 0 = only the focus distance itself is sharp."
                               : "How big the sharp area in the middle is. 0 = only a small spot in the centre stays sharp; higher keeps more of the picture sharp, the blur starts closer to the edges.")
-                    Picker("Bokeh", selection: $store.v.dofBokeh) {
+                    Picker("Bokeh", selection: store.b.dofBokeh) {
                         ForEach(BokehShape.allCases) { Text($0.title).tag($0) }
                     }
                     .controlSize(.small)
                     .help(store.v.dofBokeh.help)
-                    SliderRow("Blur noise", $store.v.dofNoise, 0...1, "%.2f").node("dofNoise")
+                    SliderRow("Blur noise", store.b.dofNoise, 0...1, "%.2f").node("dofNoise")
                         .help("Grain in the blur: invisible where the picture is sharp, stronger the blurrier it gets.")
                 }
                 .disabled(store.v.dofAmount <= 0)
                 if mode == .forest {
-                    Toggle("Global illumination", isOn: $store.v.landGI)
+                    Toggle("Global illumination", isOn: store.b.landGI)
                         .help("Landscape only: light bounces between surfaces, computed every frame. Sky light is blocked under the canopy and between the towers, sunlit meadows and lit windows throw coloured light onto their surroundings, glowing trees (Band light) and fireflies light up what's around them. Costs GPU time.")
-                    SliderRow("GI intensity", $store.v.landGIAmount, 0...3, "%.2f").node("landGIAmount")
+                    SliderRow("GI intensity", store.b.landGIAmount, 0...3, "%.2f").node("landGIAmount")
                         .help("How strong the bounced light and sky light are: 1 = natural, below = darker shadows, above = more glow from everything lit.")
                         .disabled(!store.v.landGI)
                 }
             }
 
             FoldSection("Shape & motion", icon: "move.3d") {
-                SliderRow("Size", $store.v.size, 0.2...4, "%.2f").node("size").knob(.size, mode)
-                SliderRow("Glow", $store.v.glow, 0...1, "%.2f").node("glow").knob(.glow, mode)
-                SliderRow("Trails", $store.v.persistence, 0...1, "%.2f").node("persistence").knob(.persistence, mode)
-                SliderRow("Motion", $store.v.motion, 0...2, "%.2f").node("motion").knob(.motion, mode)
-                SliderRow("Zoom", $store.v.zoom, 0.3...2.5, "%.2f×").node("zoom").knob(.zoom, mode)
-                SliderRow("Reach", $store.v.reach, 0...4, "%.2f×").node("reach").knob(.reach, mode)
+                SliderRow("Size", store.b.size, 0.2...4, "%.2f").node("size").knob(.size, mode)
+                SliderRow("Glow", store.b.glow, 0...1, "%.2f").node("glow").knob(.glow, mode)
+                SliderRow("Trails", store.b.persistence, 0...1, "%.2f").node("persistence").knob(.persistence, mode)
+                SliderRow("Motion", store.b.motion, 0...2, "%.2f").node("motion").knob(.motion, mode)
+                SliderRow("Zoom", store.b.zoom, 0.3...2.5, "%.2f×").node("zoom").knob(.zoom, mode)
+                SliderRow("Reach", store.b.reach, 0...4, "%.2f×").node("reach").knob(.reach, mode)
                     .help("How far things travel: sphere bulge, spoke length, particle steps, trace height.")
                 HStack {
-                    Toggle("Stereo", isOn: $store.v.stereo).knob(.stereo, mode)
-                    Toggle("Mirror", isOn: $store.v.mirror).knob(.mirror, mode)
-                    Toggle("Segmented", isOn: $store.v.segmented).knob(.segmented, mode)
+                    Toggle("Stereo", isOn: store.b.stereo).knob(.stereo, mode)
+                    Toggle("Mirror", isOn: store.b.mirror).knob(.mirror, mode)
+                    Toggle("Segmented", isOn: store.b.segmented).knob(.segmented, mode)
                 }
             }
 
             FoldSection("Response", icon: "waveform") {
                 InputPicker(store: store)
-                Picker("FFT size", selection: $store.v.fftSize) {
+                Picker("FFT size", selection: store.b.fftSize) {
                     ForEach([2048.0, 4096, 8192, 16384, 32768], id: \.self) { Text("\(Int($0))").tag($0) }
                 }
                 .controlSize(.small)   // dropdown text at the panel's 11 pt (mini is ~9 pt)
                 .help("Bigger = finer frequency detail (good for huge point counts), slower response. Waveform modes don't use the FFT.")
                 .knob(.fft, mode)
-                Toggle("Low latency", isOn: $store.v.lowLatency)
+                Toggle("Low latency", isOn: store.b.lowLatency)
                     .knob(.fft, mode)
                     .disabled(!mode.supportsLowLatency)
                     .help(mode.supportsLowLatency
@@ -351,10 +351,10 @@ struct SettingsPanel: View {
                           : "Not used here: this mode's look depends on the full FFT's fine frequency detail.")
                 SliderRow("A/V sync", Binding(get: { store.v.avSync }, set: { store.v.avSync = $0.rounded() }), -30...200) { store.v.avSync == 0 ? "auto" : String(format: "%+.0f ms", store.v.avSync) }
                     .help("Lines the picture up with what you hear. soundwatch already matches the speakers' reported delay; if hits still look early, move right (picture later), if late, move left. Bluetooth, AirPlay and TV/monitor speakers often report too little delay and need +50…+200 ms. Left of about −10 ms does nothing more: the picture can't show sound that hasn't arrived yet.")
-                SliderRow("Gain", $store.v.gain, 0.2...5, "%.2f×").node("gain").knob(.gain, mode)
-                SliderRow("Floor", $store.v.floorDB, -120...(-30), "%.0f dB").node("floorDB").knob(.floor, mode)
-                SliderRow("Tilt", $store.v.tilt, 0...6, "%.1f dB").node("tilt").knob(.tilt, mode)
-                SliderRow("Smoothing", $store.v.smoothing, 0...0.97) { Self.fallLabel(store.v.smoothing) }.node("smoothing")
+                SliderRow("Gain", store.b.gain, 0.2...5, "%.2f×").node("gain").knob(.gain, mode)
+                SliderRow("Floor", store.b.floorDB, -120...(-30), "%.0f dB").node("floorDB").knob(.floor, mode)
+                SliderRow("Tilt", store.b.tilt, 0...6, "%.1f dB").node("tilt").knob(.tilt, mode)
+                SliderRow("Smoothing", store.b.smoothing, 0...0.97) { Self.fallLabel(store.v.smoothing) }.node("smoothing")
                     .knob(.smoothing, mode)
                     .help("How slowly levels fall back after a hit. Rises are always instant.")
                 SliderRow("Low freq", logBinding(\.minFreq), log10(20)...log10(1000)) { hz(store.v.minFreq) }.node("minFreq")
@@ -371,74 +371,74 @@ struct SettingsPanel: View {
                     }
                 }
                 .controlSize(.small)   // dropdown text at the panel's 11 pt (mini is ~9 pt)
-                Picker("Colour by", selection: $store.v.colorBy) {
+                Picker("Colour by", selection: store.b.colorBy) {
                     ForEach(ColorBy.allCases) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .knob(.colorBy, mode)
-                SliderRow("Offset", $store.v.hueShift, 0...2, "%.2f").node("hueShift")
-                SliderRow("Cycling", $store.v.colorCycle, 0...2, "%.2f").node("colorCycle")
+                SliderRow("Offset", store.b.hueShift, 0...2, "%.2f").node("hueShift")
+                SliderRow("Cycling", store.b.colorCycle, 0...2, "%.2f").node("colorCycle")
             }
 
             FoldSection("Feedback & beat", icon: "metronome") {
-                Picker("Warp", selection: $store.v.warpStyle) {
+                Picker("Warp", selection: store.b.warpStyle) {
                     ForEach(WarpStyle.allCases) { Text($0.title).tag($0) }
                 }
                 .controlSize(.small)   // dropdown text at the panel's 11 pt (mini is ~9 pt)
                 .knob(.persistence, mode)
-                SliderRow("Warp amt", $store.v.warp, 0...1, "%.2f").node("warp").knob(.persistence, mode)
-                SliderRow("Beat", $store.v.beat, 0...1.5, "%.2f").node("beat")
-                Toggle("Lock to tempo", isOn: $store.v.beatLock)
+                SliderRow("Warp amt", store.b.warp, 0...1, "%.2f").node("warp").knob(.persistence, mode)
+                SliderRow("Beat", store.b.beat, 0...1.5, "%.2f").node("beat")
+                Toggle("Lock to tempo", isOn: store.b.beatLock)
                     .help("Finds the song's tempo and fires Beat exactly on the beat, even predicting it, and keeps the pulse steady through fills and syncopation. Falls back to plain bass hits when there's no steady beat (ambient, intros) or while it's still listening (~5 s). Off = always bass hits.")
             }
 
             MediaSection(store: store, app: app)
 
             FoldSection("Distortion", icon: "water.waves") {
-                Picker("Style", selection: $store.v.distort) {
+                Picker("Style", selection: store.b.distort) {
                     ForEach(DistortStyle.allCases) { Text($0.title).tag($0) }
                 }
                 .controlSize(.small)
                 .help(store.v.distort.help)
                 Group {
-                    SliderRow("Amount", $store.v.distortAmt, 0...1, "%.2f").node("distortAmt")
+                    SliderRow("Amount", store.b.distortAmt, 0...1, "%.2f").node("distortAmt")
                         .help("How strongly the picture is bent. The beat gives it a push.")
-                    SliderRow("Scale", $store.v.distortScale, 0.25...4, "%.2f").node("distortScale")
+                    SliderRow("Scale", store.b.distortScale, 0.25...4, "%.2f").node("distortScale")
                         .help("Size of the waves, drops, cells or swirls: higher = bigger.")
-                    SliderRow("Speed", $store.v.distortSpeed, 0...3, "%.2f").node("distortSpeed")
+                    SliderRow("Speed", store.b.distortSpeed, 0...3, "%.2f").node("distortSpeed")
                         .help("How fast it moves (0 = frozen). The bass speeds it up on top.")
                 }
                 .disabled(store.v.distort == .none)
             }
 
             FoldSection("Post-processing", icon: "camera.filters") {
-                SliderRow("Brightness", $store.v.brightness, -1...1, "%+.2f").node("brightness")
-                SliderRow("Contrast", $store.v.contrast, 0.2...2, "%.2f").node("contrast")
-                SliderRow("Saturation", $store.v.saturation, 0...2, "%.2f").node("saturation")
-                SliderRow("Hue", $store.v.hueRotate, 0...1, "%.2f").node("hueRotate")
+                SliderRow("Brightness", store.b.brightness, -1...1, "%+.2f").node("brightness")
+                SliderRow("Contrast", store.b.contrast, 0.2...2, "%.2f").node("contrast")
+                SliderRow("Saturation", store.b.saturation, 0...2, "%.2f").node("saturation")
+                SliderRow("Hue", store.b.hueRotate, 0...1, "%.2f").node("hueRotate")
                     .help("Rotates every colour around the colour wheel (applied after everything else).")
-                SliderRow("Aberration", $store.v.aberration, 0...1, "%.2f").node("aberration")
+                SliderRow("Aberration", store.b.aberration, 0...1, "%.2f").node("aberration")
                     .help("Chromatic aberration: red and blue drift apart towards the edges, like a cheap lens.")
-                SliderRow("Pixelate", $store.v.pixelate, 0...1, "%.2f").node("pixelate")
-                SliderRow("Posterize", $store.v.posterize, 0...1, "%.2f").node("posterize")
+                SliderRow("Pixelate", store.b.pixelate, 0...1, "%.2f").node("pixelate")
+                SliderRow("Posterize", store.b.posterize, 0...1, "%.2f").node("posterize")
                     .help("Fewer colour levels: banded, print-like colours.")
-                SliderRow("Invert", $store.v.invert, 0...1, "%.2f").node("invert")
-                SliderRow("Soft focus", $store.v.softFocus, 0...1, "%.2f").node("softFocus")
+                SliderRow("Invert", store.b.invert, 0...1, "%.2f").node("invert")
+                SliderRow("Soft focus", store.b.softFocus, 0...1, "%.2f").node("softFocus")
                     .help("Mixes in a wide blur of the image: dreamy, out-of-focus glow. Unlike Glow it softens shapes, not just brightens them.")
-                SliderRow("Streak", $store.v.streak, 0...1, "%.2f").node("streak")
+                SliderRow("Streak", store.b.streak, 0...1, "%.2f").node("streak")
                     .help("Bright parts smear into long vertical light streaks, like an anamorphic lens.")
-                SliderRow("Fringe", $store.v.fringe, 0...1, "%.2f").node("fringe")
+                SliderRow("Fringe", store.b.fringe, 0...1, "%.2f").node("fringe")
                     .help("Rainbow colour fringes along edges (green/yellow on one side, red/blue on the other), like light through glass.")
-                SliderRow("Film grain", $store.v.filmGrain, 0...1, "%.2f").node("filmGrain")
+                SliderRow("Film grain", store.b.filmGrain, 0...1, "%.2f").node("filmGrain")
                     .help("Fine photographic grain; shows on dark, bright and grey areas alike.")
-                SliderRow("Grain size", $store.v.grainSize, 0.5...6, "%.1f").node("grainSize")
+                SliderRow("Grain size", store.b.grainSize, 0.5...6, "%.1f").node("grainSize")
                     .disabled(store.v.filmGrain <= 0)
                     .help("1 = about a pixel. Higher = coarser, clumpier grain, like faster film.")
-                SliderRow("Scanlines", $store.v.scanlines, 0...1, "%.2f").node("scanlines")
+                SliderRow("Scanlines", store.b.scanlines, 0...1, "%.2f").node("scanlines")
                     .disabled(mode == .dreamcast).opacity(mode == .dreamcast ? 0.4 : 1)
                     .help(mode == .dreamcast ? "Not used in Dreamcast: its CRT style (in Mode) draws scanlines at the console resolution." : "")
-                SliderRow("Vignette", $store.v.vignette, 0...1, "%.2f").node("vignette")
-                SliderRow("Flicker", $store.v.flicker, 0...1, "%.2f").node("flicker")
+                SliderRow("Vignette", store.b.vignette, 0...1, "%.2f").node("vignette")
+                SliderRow("Flicker", store.b.flicker, 0...1, "%.2f").node("flicker")
                     .help("CRT flicker and a slow rolling refresh band.")
                 Button("Reset post-processing") {
                     let d = VizSettings()
@@ -454,15 +454,15 @@ struct SettingsPanel: View {
             FoldSection("Window", icon: "macwindow") {
                 Group {
                     ColorPicker("Background", selection: rgbBinding(\.bgRed, \.bgGreen, \.bgBlue), supportsOpacity: false)
-                    SliderRow("Opacity", $store.v.bgOpacity, 0...1, "%.2f")
+                    SliderRow("Opacity", store.b.bgOpacity, 0...1, "%.2f")
                 }
                 .disabled(store.v.owOn).opacity(store.v.owOn ? 0.4 : 1)
                 .help(store.v.owOn ? "Replaced by Always overwrite (top of the settings) while that is switched on." : "")
                 Toggle("Overlay mode (exit with Esc)", isOn: $app.overlay)
                     .help("Shows only the picture, floating above all other windows: no buttons, sidebar, window controls or shadow. Lower Opacity to see through the background. Press Esc to leave (click the picture first if another app is in front). ⌘-drag moves it.")
-                Toggle("Anti-aliasing", isOn: $store.v.antialias)
+                Toggle("Anti-aliasing", isOn: store.b.antialias)
                     .help("Smooth edges: lines and surfaces are drawn with 4× multisampling, the raytraced modes (Glass Stack, Diamond, Orbs, Splashs, Ferrofluid) at up to 1.5× resolution when the GPU has time to spare. Turn it off for more speed on a slow Mac.")
-                Toggle("Show FPS", isOn: $store.v.showFPS)
+                Toggle("Show FPS", isOn: store.b.showFPS)
             }
 
             PixelStack(spacing: 6) {
@@ -644,7 +644,8 @@ struct NodeAddButton: View {
     @State private var hover = false
 
     var body: some View {
-        let used = SettingsStore.shared?.v.nodes.nodes.contains { $0.kind == .param && $0.target == param } ?? false
+        // tracks only this answer: editing a node's values no longer redraws every button in the sidebar
+        let used = SettingsStore.shared?.v[\VizSettings.[nodeDrives: param]] ?? false
         Button { AppState.shared?.addParamNode(param) } label: {
             WorkflowIcon()
                 .stroke(style: StrokeStyle(lineWidth: 1.15, lineCap: .round, lineJoin: .round))
@@ -822,13 +823,13 @@ struct PresetSection: View {
             // Single-key shortcuts (S, F, Space…) would swallow typing while the name dialog is open.
             .onChange(of: naming) { _, open in app.textEditing = open }
 
-            Toggle("Auto-loop through presets", isOn: $store.v.presetLoop)
+            Toggle("Auto-loop through presets", isOn: store.b.presetLoop)
                 .disabled(store.presetNames.count < 2)
                 .help("Switches to the next preset in the list on a beat.")
             if store.v.presetLoop {
-                SliderRow("Beats", $store.v.presetLoopBeats, 1...64) { "\(Int(store.v.presetLoopBeats.rounded()))" }
+                SliderRow("Beats", store.b.presetLoopBeats, 1...64) { "\(Int(store.v.presetLoopBeats.rounded()))" }
                     .help("How many detected beats between switches.")
-                SliderRow("Random +", $store.v.presetLoopRandom, 0...32) {
+                SliderRow("Random +", store.b.presetLoopRandom, 0...32) {
                     store.v.presetLoopRandom < 0.5 ? "off" : "0–\(Int(store.v.presetLoopRandom.rounded()))"
                 }
                 .help("Adds a random number of extra beats (up to this many) to each wait, so switches don't land on a fixed grid.")
@@ -866,21 +867,21 @@ private struct ImageParticleControls: View {
                     .help("Remove the image (back to the soundwatch lettering)")
             }
         }
-        SliderRow("Threshold", $store.v.imgThreshold, 0...0.95, "%.2f")
+        SliderRow("Threshold", store.b.imgThreshold, 0...0.95, "%.2f")
             .help("Leaves out the darker parts of the picture. Transparent parts of a PNG are always left out. 0 = every pixel.")
-        Picker("Reacts by", selection: $store.v.imgBandMap) {
+        Picker("Reacts by", selection: store.b.imgBandMap) {
             ForEach(ImageBandMap.allCases) { Text($0.title).tag($0) }
         }
         .controlSize(.small)   // dropdown text at the panel's 11 pt (mini is ~9 pt)
         .help("Which frequency band each particle listens to: its position (left = bass), at random, its brightness (dark = bass) or its colour (reds = bass, blues = treble). Except for Position, kicks shake the bass particles and hats the treble ones.")
-        Picker("Colours", selection: $store.v.imgColours) {
+        Picker("Colours", selection: store.b.imgColours) {
             Text("Image").tag(true)
             Text("Palette").tag(false)
         }
         .pickerStyle(.segmented)
-        SliderRow("Springiness", $store.v.imgSpring, 0...1, "%.2f").node("imgSpring")
+        SliderRow("Springiness", store.b.imgSpring, 0...1, "%.2f").node("imgSpring")
             .help("How hard the particles pull back into the picture. Low = loose, slow, they scatter far; high = tight and snappy.")
-        SliderRow("Depth", $store.v.imgDepth, 0...1, "%.2f").node("imgDepth")
+        SliderRow("Depth", store.b.imgDepth, 0...1, "%.2f").node("imgDepth")
             .help("Pulls the bright parts of the picture forward, a relief you can see when you orbit the view.")
     }
 
@@ -922,25 +923,25 @@ private struct MediaSection: View {
                 }
             }
             if !path.isEmpty {
-                Picker("Blend", selection: $store.v.mediaBlend) {
+                Picker("Blend", selection: store.b.mediaBlend) {
                     ForEach(MediaBlend.allCases) { Text($0.title).tag($0) }
                 }
                 .controlSize(.small)   // dropdown text at the panel's 11 pt (mini is ~9 pt)
-                Picker("Fit", selection: $store.v.mediaFit) {
+                Picker("Fit", selection: store.b.mediaFit) {
                     ForEach(MediaFit.allCases) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 if store.v.mediaBlend != .hidden {
-                    SliderRow("Opacity", $store.v.mediaOpacity, 0...1, "%.2f").node("mediaOpacity")
-                    SliderRow("Beat pulse", $store.v.mediaPulse, 0...1, "%.2f")
+                    SliderRow("Opacity", store.b.mediaOpacity, 0...1, "%.2f").node("mediaOpacity")
+                    SliderRow("Beat pulse", store.b.mediaPulse, 0...1, "%.2f")
                         .help("Each detected beat flashes the media's opacity up by this much.")
                 }
-                SliderRow("Blur", $store.v.mediaBlur, 0...1, "%.2f").node("mediaBlur")
+                SliderRow("Blur", store.b.mediaBlur, 0...1, "%.2f").node("mediaBlur")
                     .help("Softens the media. Also smooths the Displace warp.")
-                SliderRow("Displace", $store.v.mediaDisplace, 0...1, "%.2f").node("mediaDisplace")
+                SliderRow("Displace", store.b.mediaDisplace, 0...1, "%.2f").node("mediaDisplace")
                     .help("Warps the visuals using the media as a map: edges push sideways, bright parts push outward.")
                 if isVideo {
-                    SliderRow("Speed", $store.v.mediaSpeed, 0...4, "%.2f×").node("mediaSpeed")
+                    SliderRow("Speed", store.b.mediaSpeed, 0...4, "%.2f×").node("mediaSpeed")
                         .help("Playback speed (0 = paused). Can be driven by the music in the Nodes panel.")
                 }
             }
@@ -948,15 +949,15 @@ private struct MediaSection: View {
         if !path.isEmpty {
             FoldSection("Media transform", icon: "crop.rotate") {
                 SliderRow("Scale", logScale, log10(0.1)...log10(8)) { String(format: "%.2f×", store.v.mediaScale) }.node("mediaScale")
-                SliderRow("X", $store.v.mediaX, -1...1, "%+.2f").node("mediaX")
-                SliderRow("Y", $store.v.mediaY, -1...1, "%+.2f").node("mediaY")
-                SliderRow("Rotate", $store.v.mediaRotate, 0...1) { String(format: "%.0f°", store.v.mediaRotate * 360) }.node("mediaRotate")
-                Picker("Tile", selection: $store.v.mediaTile) {
+                SliderRow("X", store.b.mediaX, -1...1, "%+.2f").node("mediaX")
+                SliderRow("Y", store.b.mediaY, -1...1, "%+.2f").node("mediaY")
+                SliderRow("Rotate", store.b.mediaRotate, 0...1) { String(format: "%.0f°", store.v.mediaRotate * 360) }.node("mediaRotate")
+                Picker("Tile", selection: store.b.mediaTile) {
                     ForEach(MediaTile.allCases) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .help("Repeat the media to fill the screen when it's scaled down or moved. Mirror flips every other copy, so the seams disappear.")
-                SliderRow("Kaleido", $store.v.mediaKaleido, 0...16) {
+                SliderRow("Kaleido", store.b.mediaKaleido, 0...16) {
                     store.v.mediaKaleido < 1.5 ? "off" : String(format: "%.0f", store.v.mediaKaleido.rounded())
                 }.node("mediaKaleido")
                 .help("Folds the media into a kaleidoscope with this many mirrored segments.")
@@ -968,19 +969,19 @@ private struct MediaSection: View {
                 }
             }
             FoldSection("Media motion", icon: "wind") {
-                SliderRow("Drift", $store.v.mediaDrift, 0...1, "%.2f").node("mediaDrift")
+                SliderRow("Drift", store.b.mediaDrift, 0...1, "%.2f").node("mediaDrift")
                     .help("Scrolls the media steadily. Turn on Tile for an endless scroll.")
-                SliderRow("Direction", $store.v.mediaDriftDir, 0...1) { String(format: "%.0f°", store.v.mediaDriftDir * 360) }.node("mediaDriftDir")
-                SliderRow("Spin", $store.v.mediaSpin, -1...1, "%+.2f").node("mediaSpin")
-                SliderRow("Wander", $store.v.mediaWander, 0...1, "%.2f").node("mediaWander")
+                SliderRow("Direction", store.b.mediaDriftDir, 0...1) { String(format: "%.0f°", store.v.mediaDriftDir * 360) }.node("mediaDriftDir")
+                SliderRow("Spin", store.b.mediaSpin, -1...1, "%+.2f").node("mediaSpin")
+                SliderRow("Wander", store.b.mediaWander, 0...1, "%.2f").node("mediaWander")
                     .help("A slow, aimless pan, zoom and tilt over the picture (Ken Burns).")
-                SliderRow("Beat zoom", $store.v.mediaBeatZoom, 0...1, "%.2f")
+                SliderRow("Beat zoom", store.b.mediaBeatZoom, 0...1, "%.2f")
                     .help("Each beat punches the media in, then it eases back.")
-                SliderRow("Breathe", $store.v.mediaBreathe, 0...1, "%.2f")
+                SliderRow("Breathe", store.b.mediaBreathe, 0...1, "%.2f")
                     .help("Scale follows the bass level.")
-                SliderRow("Shake", $store.v.mediaShake, 0...1, "%.2f")
+                SliderRow("Shake", store.b.mediaShake, 0...1, "%.2f")
                     .help("Snares and hats jolt the media off-centre; it wobbles back.")
-                SliderRow("Beat jump", $store.v.mediaJump, 0...1, "%.2f")
+                SliderRow("Beat jump", store.b.mediaJump, 0...1, "%.2f")
                     .help("Chance per beat of a cut: a video jumps to a random moment, a picture to a new spot and orientation.")
                 Button("Stop all motion") {
                     let d = VizSettings()
@@ -1140,7 +1141,7 @@ private struct FoldReveal: ViewModifier {
     let progress: CGFloat
     func body(content: Content) -> some View {
         RevealLayout(progress: progress) { content }
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.07)))   // group contents slightly darker than the panel
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.2)))   // group contents slightly darker than the (always dark) panel
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .opacity(Double(min(1, progress * 1.6)))
     }

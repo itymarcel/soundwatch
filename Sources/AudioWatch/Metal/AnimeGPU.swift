@@ -44,11 +44,16 @@ final class AnimeGPU {
     private var postPipe: MTLRenderPipelineState?
     private var postFormat: MTLPixelFormat = .invalid
     private var lowTex: MTLTexture?
+    /// Old anime's paper texture at the output size (anPaperFrag), drawn when the size changes; nil while Old anime is off.
+    private var paperTex: MTLTexture?
+    private var paperPipe: MTLRenderPipelineState?
     // the titles' glyph atlas, rebuilt off the main thread when the lines change
     private var titleTex: MTLTexture?
     private var titleKey: [String] = []
     private var titleBuilding = false
     private let emptyTex: MTLTexture?
+    /// AUDIOWATCH_ANIME_PROFILE=1: per-pass GPU medians (`ANIMEPROF layers= mips= post=`).
+    private lazy var prof = GPUProfiler(device: device, on: ProcessInfo.processInfo.environment["AUDIOWATCH_ANIME_PROFILE"] != nil, label: "ANIMEPROF")
 
     init?(device: MTLDevice) {
         self.device = device
@@ -61,6 +66,7 @@ final class AnimeGPU {
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rg8Unorm, width: 1, height: 1, mipmapped: false)
         emptyTex = device.makeTexture(descriptor: d)
         layerPipe = pipe("anLayersFrag", .rgba16Float)
+        paperPipe = pipe("anPaperFrag", .r16Float)
     }
 
     private func updateTitles(_ lines: [String]) {
@@ -111,6 +117,8 @@ final class AnimeGPU {
         lp.colorAttachments[0].texture = lowTex
         lp.colorAttachments[0].loadAction = .dontCare
         lp.colorAttachments[0].storeAction = .store
+        prof?.begin()
+        prof?.render(lp, "layers")
         if let e = cmd.makeRenderCommandEncoder(descriptor: lp) {
             e.setRenderPipelineState(layerPipe)
             e.setFragmentBytes(&u, length: MemoryLayout<ANUniforms>.stride, index: 0)
@@ -122,18 +130,44 @@ final class AnimeGPU {
             e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             e.endEncoding()
         }
-        if let b = cmd.makeBlitCommandEncoder() {
+        let bp = MTLBlitPassDescriptor()
+        prof?.blit(bp, "mips")
+        if let b = cmd.makeBlitCommandEncoder(descriptor: bp) {
             b.generateMipmaps(for: lowTex)
             b.endEncoding()
+        }
+        if u.outp.w > 0.001 {
+            if paperTex?.width != target.width || paperTex?.height != target.height {
+                let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r16Float, width: target.width, height: target.height, mipmapped: false)
+                d.usage = [.renderTarget, .shaderRead]
+                d.storageMode = .private
+                paperTex = device.makeTexture(descriptor: d)
+                let pp = MTLRenderPassDescriptor()
+                pp.colorAttachments[0].texture = paperTex
+                pp.colorAttachments[0].loadAction = .dontCare
+                pp.colorAttachments[0].storeAction = .store
+                if paperTex != nil, let paperPipe, let e = cmd.makeRenderCommandEncoder(descriptor: pp) {
+                    var S = SIMD2<Float>(Float(target.width), Float(target.height))
+                    e.setRenderPipelineState(paperPipe)
+                    e.setFragmentBytes(&S, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
+                    e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                    e.endEncoding()
+                }
+            }
+        } else {
+            paperTex = nil
         }
         let cp = MTLRenderPassDescriptor()
         cp.colorAttachments[0].texture = target
         cp.colorAttachments[0].loadAction = .dontCare
         cp.colorAttachments[0].storeAction = .store
+        prof?.render(cp, "post")
+        defer { prof?.finish(cmd) }
         if let e = cmd.makeRenderCommandEncoder(descriptor: cp) {
             e.setRenderPipelineState(postPipe)
             e.setFragmentBytes(&u, length: MemoryLayout<ANUniforms>.stride, index: 0)
             e.setFragmentTexture(lowTex, index: 0)
+            e.setFragmentTexture(paperTex ?? lowTex, index: 1)   // (only read with Old anime on)
             e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             e.endEncoding()
         }

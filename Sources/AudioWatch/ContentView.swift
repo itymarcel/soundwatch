@@ -87,6 +87,15 @@ struct ContentView: View {
                 IntroOverlay(sidebarTip: !app.settingsDetached) { dismissIntro() }
                     .transition(.opacity)
             }
+
+            if app.showChangelog && !app.overlay {
+                ChangelogOverlay {
+                    withAnimation(.easeOut(duration: 0.2)) { app.showChangelog = false }
+                    Changelog.markSeen()
+                    pokeHUD()
+                }
+                .transition(.opacity)
+            }
         }
         .background(WindowAccessor { window in
             app.window = window
@@ -132,9 +141,12 @@ struct ContentView: View {
             pokeHUD()
             if let cam = store.launchCamera { app.camera.set(cam, for: store.v.mode); store.launchCamera = nil }
             if !introSeen && !Self.debugRun { app.startIntro() }
+            // once after an update (a fresh install gets the intro instead)
+            if Changelog.checkOnLaunch() && !app.showIntro { app.showChangelog = true }
             DebugSnapshot.captureNodes(store: store, app: app, engine: engine)
             DebugSnapshot.captureSidebar(store: store, app: app)
             DebugSnapshot.captureModePicker(store: store)
+            DebugSnapshot.captureChangelog()
             DebugSnapshot.startSlideSim(store: store, app: app)
         }
     }

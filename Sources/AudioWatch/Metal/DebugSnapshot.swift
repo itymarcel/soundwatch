@@ -109,7 +109,12 @@ extension DebugSnapshot {
             .background(Color(nsColor: .windowBackgroundColor)))
         w.orderFrontRegardless()
         sidebarWindow = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+        // AUDIOWATCH_SIDEBAR_APPLY="<preset>": applies that preset after 1 s, while the panel is up (checks that every
+        // control follows a change made elsewhere: compare with a snapshot of a run started with AUDIOWATCH_PRESET)
+        if let name = ProcessInfo.processInfo.environment["AUDIOWATCH_SIDEBAR_APPLY"] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { _ = store.applyPreset(name); store.selectedPreset = name }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
             guard let view = w.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
             view.cacheDisplay(in: view.bounds, to: rep)
             try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: sidebarPath))
@@ -141,12 +146,91 @@ extension DebugSnapshot {
 }
 
 extension DebugSnapshot {
+    /// AUDIOWATCH_CHANGELOG_SNAPSHOT=/path.png renders the "what's new" overlay off-screen (900 × 640 pt, or
+    /// AUDIOWATCH_WINDOW=WxH), saves it and quits. AUDIOWATCH_CHANGELOG_FROM=<version> = the version it was updated from,
+    /// AUDIOWATCH_CHANGELOG_EXPANDED=1 opens the earlier versions.
+    @MainActor static func captureChangelog() {
+        let env = ProcessInfo.processInfo.environment
+        guard let path = env["AUDIOWATCH_CHANGELOG_SNAPSHOT"] else { return }
+        let wh = (env["AUDIOWATCH_WINDOW"] ?? "").split(separator: "x").compactMap { Double($0) }
+        let size = wh.count == 2 ? NSSize(width: wh[0], height: wh[1]) : NSSize(width: 900, height: 640)
+        let w = NSWindow(contentRect: NSRect(origin: NSPoint(x: -10_000, y: 0), size: size),
+                         styleMask: [.borderless], backing: .buffered, defer: false)
+        w.contentView = NSHostingView(rootView: ChangelogOverlay(dismiss: {}, startExpanded: env["AUDIOWATCH_CHANGELOG_EXPANDED"] != nil,
+                                                                 fromOverride: env["AUDIOWATCH_CHANGELOG_FROM"])
+            .frame(width: size.width, height: size.height)
+            .background(Color(red: 0.05, green: 0.05, blue: 0.07)))
+        w.orderFrontRegardless()
+        sidebarWindow = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            guard let view = w.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+            NSApp.terminate(nil)
+        }
+    }
+}
+
+extension DebugSnapshot {
     /// Debug aid: AUDIOWATCH_SLIDE=<seconds> opens the settings sidebar and, from that many seconds after launch, moves Glow
     /// at 120 Hz (as a slider drag does), printing `MAINBUSY` (the main thread's busy share per second, incl. waits for a
     /// drawable) and the longest run-loop pass. With AUDIOWATCH_PERF=1 the frame rate shows whether the picture keeps up.
     @MainActor static func startSlideSim(store: SettingsStore, app: AppState) {
+        startNodePanSim(app: app)
+        startNodeDragSim(app: app)
         guard let v = ProcessInfo.processInfo.environment["AUDIOWATCH_SLIDE"] else { return }
         app.showSettings = true
+        startBusyMeter()
+        let t0 = CACurrentMediaTime() + (Double(v) ?? 3)
+        Timer.scheduledTimer(withTimeInterval: 1.0 / 120, repeats: true) { _ in
+            let t = CACurrentMediaTime()
+            guard t > t0 else { return }
+            MainActor.assumeIsolated { store.s.glow = 0.5 + 0.4 * sin((t - t0) * 3) }
+        }
+    }
+
+    /// Debug aid: AUDIOWATCH_NODEPAN=<seconds> opens the Nodes panel and, from that many seconds after launch, pans it at
+    /// 120 Hz the way two-finger scrolling does (through `NodeEditorView.debugPan`), printing `MAINBUSY` like AUDIOWATCH_SLIDE.
+    @MainActor static func startNodePanSim(app: AppState) {
+        guard let v = ProcessInfo.processInfo.environment["AUDIOWATCH_NODEPAN"] else { return }
+        startBusyMeter()
+        guard v != "closed" else { return }   // the meter only, with the panel closed (a baseline)
+        app.showNodes = true
+        let t0 = CACurrentMediaTime() + (Double(v) ?? 3)
+        var steps = 0, last = t0
+        Timer.scheduledTimer(withTimeInterval: 1.0 / 120, repeats: true) { _ in
+            let t = CACurrentMediaTime()
+            guard t > t0 else { return }
+            steps += 1
+            if t - last >= 1 { print("PANSTEPS \(steps)"); steps = 0; last = t }
+            MainActor.assumeIsolated {
+                for pan in NodeEditorView.debugPans { pan(CGSize(width: 6 * cos((t - t0) * 2), height: 4 * sin((t - t0) * 2))) }
+            }
+        }
+    }
+
+    /// Debug aid: AUDIOWATCH_NODEDRAG=<seconds>,<move|marquee|scrub|wire> opens the Nodes panel and, from then on, drives
+    /// one editor interaction at 120 Hz through the same code a mouse drag runs (`NodeEditorView.debugDrags`): move = the
+    /// first node's header drag, marquee = rubber band, scrub = the first slider field, wire = a wire from the first output.
+    /// Prints `MAINBUSY` and `DRAGSTEPS` (steps per second).
+    @MainActor static func startNodeDragSim(app: AppState) {
+        guard let v = ProcessInfo.processInfo.environment["AUDIOWATCH_NODEDRAG"] else { return }
+        let parts = v.split(separator: ",").map(String.init)
+        let what = parts.count > 1 ? parts[1] : "move"
+        startBusyMeter()
+        app.showNodes = true
+        let t0 = CACurrentMediaTime() + (Double(parts.first ?? "") ?? 3)
+        var steps = 0, last = t0
+        Timer.scheduledTimer(withTimeInterval: 1.0 / 120, repeats: true) { _ in
+            let t = CACurrentMediaTime()
+            guard t > t0 else { return }
+            steps += 1
+            if t - last >= 1 { print("DRAGSTEPS \(steps)"); steps = 0; last = t }
+            MainActor.assumeIsolated { for d in NodeEditorView.debugDrags { d(what, t - t0) } }
+        }
+    }
+
+    @MainActor private static func startBusyMeter() {
         var busyStart = 0.0, busy = 0.0, winStart = CACurrentMediaTime(), worst = 0.0, iters = 0
         let obs = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.allActivities.rawValue, true, 0) { _, act in
             let t = CACurrentMediaTime()
@@ -158,11 +242,5 @@ extension DebugSnapshot {
             }
         }
         CFRunLoopAddObserver(CFRunLoopGetMain(), obs, .commonModes)
-        let t0 = CACurrentMediaTime() + (Double(v) ?? 3)
-        Timer.scheduledTimer(withTimeInterval: 1.0 / 120, repeats: true) { _ in
-            let t = CACurrentMediaTime()
-            guard t > t0 else { return }
-            MainActor.assumeIsolated { store.s.glow = 0.5 + 0.4 * sin((t - t0) * 3) }
-        }
     }
 }

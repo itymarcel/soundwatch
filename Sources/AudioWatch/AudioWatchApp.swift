@@ -20,6 +20,7 @@ struct AudioWatchApp: App {
         .commands {
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") { Updater.shared.checkNow() }
+                Button("What's New…") { app.startChangelog() }
             }
             VizCommands(store: store, app: app)
             CommandGroup(replacing: .help) {
@@ -31,6 +32,12 @@ struct AudioWatchApp: App {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // The app's own UI (settings sidebar, detached windows, popovers, dialogs) is always dark, whatever the
+        // system appearance (user, 2026-12-01). The mode gallery sets its own light look.
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // A few seconds in, so the window (and first-launch intro) is up before any update prompt.

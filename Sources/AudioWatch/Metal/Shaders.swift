@@ -2892,11 +2892,26 @@ fragment float4 compositeFrag(FSOut in [[stage_in]], texture2d<float> scene [[te
 
 /// One overlay: a = blend (LayerBlend.shaderIndex), opacity, coverage from alpha (1: modes with solid surfaces) or from
 /// brightness (0: light on black), glow weight; b = offset (share of the window, + = right / up), turn (radians), 1 / size.
-struct StackLayer { float4 a; float4 b; float4 c; };
-/// info = overlay count, window aspect, layer 1's glow weight.
-/// Per overlay: a = blend, opacity, coverage from alpha, glow weight; b = x, y, turn (rad), 1 / size;
-/// c = distort, softness (height share), mask (< 0 = inverted), tint (effects on the layers below it).
-struct StackU { float4 info; StackLayer l[4]; };
+struct StackLayer { float4 a; float4 b; float4 c; float4 d; };
+/// info = overlay count, window aspect, layer 1's glow weight, layer 1's coverage from alpha; info2.x = any Shared space layer.
+/// Per overlay: a = blend, opacity, coverage from alpha, glow weight; b = x, y, turn (rad), 1 / size (2D overlays;
+/// identity for Shared space ones, placed by their camera); c = distort, softness (height share), mask (< 0 = inverted),
+/// tint (effects on the layers below it); d.x = 1: Shared space (depth-tested against the shared layers before it).
+struct StackU { float4 info; float4 info2; StackLayer l[4]; };
+
+/// Shared space: a layer's inverse depth in the shared world (1 = the subject) from its depth target's (Σ w·coverage,
+/// Σ coverage), × the perspective of its place (P.y). Nothing written: its own scene plane (flat modes), or its place.
+/// P.x = 3D mode, P.z = it has a depth target.
+fragment float layerDepthFrag(FSOut in [[stage_in]], texture2d<float> depth [[texture(0)]], constant float4& P [[buffer(0)]],
+                              constant Uniforms& U [[buffer(1)]]) {
+    float bg = P.x > 0.5 ? 1.0 : planeW(in.uv * U.viewPx / U.pxScale, U);
+    float w = bg;
+    if (P.z > 0.5) {
+        float2 dp = depth.sample(linClamp, in.uv).rg;
+        if (dp.y > 2e-3) w = dp.x / dp.y;
+    }
+    return max(w, 0.0) * P.y;
+}
 
 /// Where in the overlay's own picture the window point `uv` lands (outside 0…1 = not covered).
 static float2 stackUV(float2 uv, float4 b, float aspect) {
@@ -2997,7 +3012,7 @@ static float4 stackEffects(float4 c, float4 sc, StackLayer L) {
 /// The stack at window point `uv`: picked from the top down (each Distort moves where everything below it is read),
 /// then put together from the bottom up. glow: each layer's light × its glow weight, added (the glow's source).
 static float4 stackEval(float2 uv, texture2d<float> base, array<texture2d<float>, 4> lt, array<texture2d<float>, 4> bf,
-                        constant StackU& U, bool glow) {
+                        array<texture2d<float>, 5> wt, constant StackU& U, bool glow, thread float2& depthOut) {
     int n = int(U.info.x + 0.5);
     float aspect = U.info.y;
     float2 at[4];
@@ -3007,16 +3022,31 @@ static float4 stackEval(float2 uv, texture2d<float> base, array<texture2d<float>
         StackLayer L = U.l[i];
         if (L.c.x > 0.0) cur += stackBend(bf[i], cur, L, aspect);
     }
-    float4 c = float4(0.0);
-    if (!glow || U.info.z > 0.0) {
-        c = base.sample(linClamp, cur);
-        c = select(c, float4(0.0), isnan(c) || isinf(c));
-        if (glow) c *= U.info.z;
+    float4 c = base.sample(linClamp, cur);
+    c = select(c, float4(0.0), isnan(c) || isinf(c));
+    // Shared space: the nearest shared content so far (inverse depth) and how much it covers
+    bool shared = U.info2.x > 0.5;
+    float wAcc = 0.0, covAcc = 0.0;
+    if (shared) {
+        wAcc = wt[0].sample(linClamp, cur).r;
+        covAcc = U.info.w > 0.5 ? saturate(c.a) : saturate(max(c.r, max(c.g, c.b)));
     }
+    if (glow) c *= U.info.z;
     for (int i = 0; i < n; i++) {
         StackLayer L = U.l[i];
         float4 sc = stackSample(lt[i], stackUV(at[i], L.b, aspect), L.a, L.b);
         c = stackEffects(c, sc, L);
+        if (shared && L.d.x > 0.5) {
+            // in front of the shared content so far: drawn as usual; behind it: only where that leaves gaps
+            float wi = wt[i + 1].sample(linClamp, at[i]).r;
+            float e = 0.03 * max(wAcc, wi) + 1e-3;
+            float front = smoothstep(-e, e, wi - wAcc);
+            sc *= front + (1.0 - front) * (1.0 - covAcc);
+            float a = saturate(sc.a);
+            float covNew = covAcc + a * (1.0 - covAcc);
+            wAcc = covNew > 1e-4 ? (wAcc * covAcc * (1.0 - a) + wi * a) / covNew : wi;
+            covAcc = covNew;
+        }
         float op = L.a.y;
         if (glow) { c.rgb += sc.rgb * L.a.w * op; continue; }
         if (sc.a <= 0.0 && all(sc.rgb <= 0.0)) continue;
@@ -3029,26 +3059,43 @@ static float4 stackEval(float2 uv, texture2d<float> base, array<texture2d<float>
         }
         c.a = c.a + sc.a * op * (1.0 - c.a);
     }
+    depthOut = float2(wAcc * covAcc, covAcc);
     return c;
 }
 
 /// Layer 1 with the overlays put over it in list order.
 fragment float4 layerStackFrag(FSOut in [[stage_in]], texture2d<float> base [[texture(0)]],
                                array<texture2d<float>, 4> lt [[texture(1)]], array<texture2d<float>, 4> bf [[texture(5)]],
-                               constant StackU& U [[buffer(0)]]) {
-    return stackEval(in.uv, base, lt, bf, U, false);
+                               array<texture2d<float>, 5> wt [[texture(9)]], constant StackU& U [[buffer(0)]]) {
+    float2 d;
+#ifdef STACK_SHOWDEPTH
+    // debug: red = layer 1's inverse depth, green = layer 2's (× 0.5: 1 = the subject = half bright)
+    return float4(wt[0].sample(linClamp, in.uv).r * 0.5, wt[1].sample(linClamp, in.uv).r * 0.5, 0.0, 1.0);
+#endif
+    return stackEval(in.uv, base, lt, bf, wt, U, false, d);
+}
+
+/// The same, also writing the shared world's depth (as a depth target: Σ w·coverage, Σ coverage) for Depth focus.
+struct StackDepthOut { float4 c [[color(0)]]; float2 d [[color(1)]]; };
+fragment StackDepthOut layerStackDepthFrag(FSOut in [[stage_in]], texture2d<float> base [[texture(0)]],
+                               array<texture2d<float>, 4> lt [[texture(1)]], array<texture2d<float>, 4> bf [[texture(5)]],
+                               array<texture2d<float>, 5> wt [[texture(9)]], constant StackU& U [[buffer(0)]]) {
+    StackDepthOut o;
+    o.c = stackEval(in.uv, base, lt, bf, wt, U, false, o.d);
+    return o;
 }
 
 /// The glow's source at ¼ size: the stack averaged over its 4×4 pixels (like box4Frag), every layer weighted by its
 /// own Glow (masks, tints and distortions included).
 fragment float4 layerGlowFrag(FSOut in [[stage_in]], texture2d<float> base [[texture(0)]],
                               array<texture2d<float>, 4> lt [[texture(1)]], array<texture2d<float>, 4> bf [[texture(5)]],
-                              constant StackU& U [[buffer(0)]]) {
+                              array<texture2d<float>, 5> wt [[texture(9)]], constant StackU& U [[buffer(0)]]) {
     float2 t = 1.0 / float2(base.get_width(), base.get_height());
+    float2 d;
     float3 c = float3(0.0);
     for (int k = 0; k < 4; k++) {
         float2 o = float2((k & 1) ? 1.0 : -1.0, (k & 2) ? 1.0 : -1.0) * t;
-        c += stackEval(in.uv + o, base, lt, bf, U, true).rgb;
+        c += stackEval(in.uv + o, base, lt, bf, wt, U, true, d).rgb;
     }
     return float4(c * 0.25, 1.0);
 }

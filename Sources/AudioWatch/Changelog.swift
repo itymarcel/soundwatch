@@ -32,8 +32,12 @@ enum Changelog {
         Release(version: "1.51", date: "2026-12-03 16:00", items: [   // date: set at release
             Item(kind: .new, area: "LAYERS", title: "Layers",
                  text: "Stack up to five modes. The tabs under Presets switch between layers; + adds one. Each layer has its own mode, shape, response, colour and feedback settings."),
+            Item(kind: .new, area: "LAYERS", title: "Shared space or 2D overlay",
+                 text: "A layer either sits in layer 1's 3D space, seen through the same camera, placed with X, Y, Depth, Turn, Tilt and Size and hidden behind nearer things, or lies on top as a flat picture with its own camera."),
             Item(kind: .new, area: "LAYERS", title: "Blend & position",
-                 text: "Layers 2–5 sit over the ones before them as flat pictures, with a blend (Normal, Add, Screen, Multiply, Overlay, Soft light, Difference, Lighten, Darken), opacity, position, rotation and size. Each has its own camera: drag the picture while its tab is open."),
+                 text: "Each layer has a blend (Normal, Add, Screen, Multiply, Overlay, Soft light, Difference, Lighten, Darken) and opacity. 2D overlays are moved, turned and sized like a picture; drag the picture while its tab is open to turn their own camera."),
+            Item(kind: .fixed, area: "INTERFACE", title: "Sidebar stays dark",
+                 text: "The settings could turn light after the mode picker had been open."),
             Item(kind: .new, area: "LAYERS", title: "Effects on layers below",
                  text: "A layer can bend the layers below it like glass (Distort, Softness), show them only where it is bright (Mask, Invert mask) or colour them (Tint). Independent of its own Opacity: at 0 it is only the effect."),
             Item(kind: .improved, area: "SETTINGS", title: "Shared settings grouped",

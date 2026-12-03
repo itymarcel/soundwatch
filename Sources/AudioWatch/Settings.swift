@@ -1017,10 +1017,32 @@ enum LayerBlend: String, Codable, CaseIterable, Identifiable {
 /// A layer above layer 1: its own look (`s`; only the per-layer settings are used, the shared ones come from layer 1,
 /// see `VizSettings.globalFields`), how it's put over the layers below, and where it sits on screen (a 2D overlay:
 /// the main camera doesn't move it; it has its own camera for its mode).
+/// Where a layer (2…) lives. Shared space: in layer 1's world, seen by its camera, placed there in 3D and hidden behind
+/// nearer things of the other shared layers. 2D overlay: a finished picture put on top, with its own camera.
+enum LayerSpace: String, Codable, CaseIterable, Identifiable {
+    case shared, overlay
+    var id: String { rawValue }
+    init(from decoder: Decoder) throws {
+        self = LayerSpace(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .overlay
+    }
+    var title: String { self == .shared ? "Shared space" : "2D overlay" }
+    var symbol: String { self == .shared ? "cube" : "square.on.square" }
+    var help: String {
+        self == .shared
+            ? "Shared space: the layer sits in the same 3D space as layer 1, seen through layer 1's camera (dragging the picture turns them all). Place it with X, Y, Depth, Turn, Tilt and Size; where it is behind another shared layer it is hidden by it."
+            : "2D overlay: the layer is a finished picture laid on top, with its own camera (drag the picture while its tab is open). Move, turn and size it like a picture."
+    }
+}
+
 struct VizLayer: Codable, Equatable, Identifiable {
     static let maxCount = 5   // layers in all, layer 1 included
     var id = UUID()
     var s = VizSettings()
+    var space: LayerSpace = .shared
+    /// Shared space only: towards (+) / away from the viewer (window heights), turn and tilt (degrees).
+    var z: Double = 0
+    var turn: Double = 0
+    var tilt: Double = 0
     var blend: LayerBlend = .normal
     var opacity: Double = 1
     /// Offset as a share of the window (1 = a whole width / height; + = right / up), turn in degrees, size (1 = the window).
@@ -1043,7 +1065,7 @@ struct VizLayer: Codable, Equatable, Identifiable {
     /// Draws anything at all (its own picture or an effect on the layers below).
     var isVisible: Bool { !hidden && (opacity > 0.001 || distort > 0.001 || mask > 0.001 || tint > 0.001) }
 
-    private enum K: String, CodingKey { case id, s, blend, opacity, x, y, rotate, scale, hidden, distort, distortSoft, mask, maskInvert, tint }
+    private enum K: String, CodingKey { case id, s, space, z, turn, tilt, blend, opacity, x, y, rotate, scale, hidden, distort, distortSoft, mask, maskInvert, tint }
     /// Tolerant: missing fields take their defaults, and the look is merged over the defaults like saved settings
     /// (so layers saved before a setting existed still load).
     init(from decoder: Decoder) throws {
@@ -1052,6 +1074,10 @@ struct VizLayer: Codable, Equatable, Identifiable {
         if let raw = try? c.decode(JSONValue.self, forKey: .s), case .object = raw,
            let dict = raw.any as? [String: Any], let merged = VizSettings.decodeMerged(dict) { s = merged }
         s.layers = []
+        space = (try? c.decode(LayerSpace.self, forKey: .space)) ?? .overlay   // layers saved before Shared space were overlays
+        z = (try? c.decode(Double.self, forKey: .z)) ?? 0
+        turn = (try? c.decode(Double.self, forKey: .turn)) ?? 0
+        tilt = (try? c.decode(Double.self, forKey: .tilt)) ?? 0
         blend = (try? c.decode(LayerBlend.self, forKey: .blend)) ?? .normal
         opacity = (try? c.decode(Double.self, forKey: .opacity)) ?? 1
         x = (try? c.decode(Double.self, forKey: .x)) ?? 0

@@ -859,9 +859,9 @@ build/soundwatch.app/Contents/MacOS/soundwatch
   Runtime applies them to `s.dcLayers` only in modes with layers. Inactive (other mode or layer gone, `LayerNodes.active`):
   card at 50 %, controls / input port / Duplicate locked, value "–"; it can still be moved or deleted. Removing a layer or loading
   a Layers preset calls `dropOrphanLayerNodes()` (its nodes and wires go). Checked in off-screen stills.
-- **Layers** (2026-12-03, step 1 of the agreed plan; design + later steps in memory `layer-tabs-design`): layer 1 = `VizSettings`
-  itself, layers 2…5 = `s.layers: [VizLayer]` (own look `s` + blend / opacity / x / y / rotate (°) / scale / hidden; tolerant
-  decode merges the look like saved settings). Overlays are **2D**: each renders its whole scene into its own targets, then
+- **Layers** (2026-12-03, all 4 steps of the agreed plan; design in memory `layer-tabs-design`): layer 1 = `VizSettings`
+  itself, layers 2…5 = `s.layers: [VizLayer]` (own look `s` + space / blend / opacity / x / y / z / rotate / turn / tilt (°) /
+  scale / hidden + effects; tolerant decode merges the look like saved settings). Every layer renders its whole scene into its own targets, then
   `layerStackFrag` (one full-screen pass, ≤ 4 overlay textures) blends them over layer 1 before DOF / bloom / composite.
   Coverage = alpha for `Renderer.coverageKinds` (solid-surface modes), else max(r,g,b). Glow per layer: `layerGlowFrag` builds a
   ¼-res bloom source weighted by each layer's glow. Shared settings = `VizSettings.globalFields` (audio analysis, nodes, DOF,
@@ -886,6 +886,21 @@ build/soundwatch.app/Contents/MacOS/soundwatch
     layer, once a frame, box4 → ¼ copy → box4 → 1/16 copy → `layerBendFrag` = slope field (rg16Float, ¼ size, layer frame;
     8 taps on a ring of radius Softness, height = 1 − e^(−5·luma) so thin lines count) → the stack reads one texel. Measuring
     the slope per pixel in the stack pass cost +8.5 ms at 3600×2250; the field costs +1.5–3 ms (with mask + tint).
+  - **Shared space** (steps 3–4, same day; `VizLayer.space` .shared (new layers) / .overlay (layers saved without the key),
+    `z` / `turn` / `tilt`): no mode is changed. `Renderer.sharedCamera` draws the layer with layer 1's (shown, node-modulated)
+    camera moved to its place: position (x, y = window widths / heights, z = heights towards the viewer) turned by the orbit,
+    projected with the flat modes' perspective (P = 2.5 × short side) → pan offset, zoom × Size × k, yaw / pitch + Turn / Tilt;
+    k also scales its inverse depths. Layer 1 and shared layers keep real depth targets (`LayerJob.keepDepth`; `depthTargets`
+    is per layer now); `layerDepthFrag` turns each into inverse depth in the shared world (`sharedW`, r16Float; nothing
+    written: 3D modes = their place, flat modes = their scene plane). In `stackEval` a shared layer is drawn fully where it is
+    nearer than the shared content so far (`wAcc`), else only through that content's gaps (× (1 − covAcc)); 2D overlays
+    don't touch wAcc. With Depth focus the stack also writes the combined depth (`layerStackDepthFrag`) and DOF reads it.
+    Canvas drag on a shared tab turns the shared camera. Every mode works as a shared layer (step 4's "greyed until
+    supported" wasn't needed); worlds ignore pan, so their X / Y do little. Checked in stills: Sphere / Orbs in front of and
+    behind each other, Orbs over the Forest valley and hidden behind its near bank, the user's look + DOF depth.
+    `AUDIOWATCH_SHADER_DEFS=STACK_SHOWDEPTH` shows layer 1's (red) and layer 2's (green) inverse depth × 0.5.
+  - **Mode gallery** used `.preferredColorScheme(.light)`, which can switch the whole main window (the sidebar went light,
+    seen after switching layer tabs): now `WindowAppearance(.aqua)` sets only the popover's window. Not clicked live.
   - Debug: `AUDIOWATCH_SETTINGS='{"layers":[{"s":{"mode":"halo"},"blend":"add","scale":0.5}]}'`; `AUDIOWATCH_LAYER_TAB=<n>`
     opens tab n 1 s into a sidebar snapshot. Single-layer frames A/B'd against the pre-layers build (identical within run noise).
     Seen in stills and sidebar snapshots only: tab clicks, context menu, dragging an overlay's camera not tried live.

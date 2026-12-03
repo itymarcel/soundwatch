@@ -148,7 +148,9 @@ struct ModeGallery: View {
         .frame(width: 470, height: 560)
         .background(Color(white: 0.9))
         .environment(\.colorScheme, .light)
-        .preferredColorScheme(.light)
+        // light only in the popover's own window: `.preferredColorScheme` reached the main window too (the dark
+        // sidebar turned light after the mode picker had been rebuilt, e.g. on switching layer tabs)
+        .background(WindowAppearance(name: .aqua))
         .onAppear { searchFocused = true }
     }
 }
@@ -206,5 +208,19 @@ private struct ModeRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
+    }
+}
+
+/// Sets the appearance of the window this view is in (here: the mode gallery's popover), nothing else.
+struct WindowAppearance: NSViewRepresentable {
+    let name: NSAppearance.Name
+    func makeNSView(context: Context) -> Probe { Probe(name: name) }
+    func updateNSView(_ v: Probe, context: Context) {}
+    final class Probe: NSView {
+        let name: NSAppearance.Name
+        init(name: NSAppearance.Name) { self.name = name; super.init(frame: .zero) }
+        required init?(coder: NSCoder) { fatalError() }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func viewDidMoveToWindow() { window?.appearance = NSAppearance(named: name) }
     }
 }

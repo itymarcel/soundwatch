@@ -134,6 +134,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var distTexHi: MTLTexture?
     private var bloomDownPipe: MTLRenderPipelineState!
     /// Layers: the overlays put over layer 1 (`layerStackFrag`), and the glow's source from all of them (`layerGlowFrag`).
+    private var stackDepthTex: MTLTexture?
+    private var stackDepthPipe: MTLRenderPipelineState!, layerDepthPipe: MTLRenderPipelineState!
     private var stackPipe: MTLRenderPipelineState!, glowStackPipe: MTLRenderPipelineState!, bendPipe: MTLRenderPipelineState!
     /// Depth of field (Camera group): half-size mipmapped copy → bokeh gather (half size) → blend over the sharp scene.
     private var dofDownPipe: MTLRenderPipelineState!, dofGatherPipe: MTLRenderPipelineState!, dofCombinePipe: MTLRenderPipelineState!
@@ -150,7 +152,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// The depth targets (scene, off-screen, big-dot splat): attachment 1 of those passes. Real textures while the Depth
     /// focus is on; else memoryless stand-ins (the scene pipelines always declare attachment 1).
     static let depthFormat: MTLPixelFormat = .rg16Float
-    private var depthTargets: [String: MTLTexture] = [:]
+    private var depthTargets: [String: MTLTexture] { get { L.depthTargets } set { L.depthTargets = newValue } }
     /// Blur radii (full-size px) where the half-size gather hands over to the quarter-size one (= DOF_SPLIT_A/B in the shader).
     private static let dofSplit = SIMD2<Float>(22, 36)
     private var bloomUpPipe: MTLRenderPipelineState!
@@ -404,6 +406,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         stackPipe = try pipe("fsVert", "layerStackFrag", sceneFormat, .none)
         glowStackPipe = try pipe("fsVert", "layerGlowFrag", sceneFormat, .none)
         bendPipe = try pipe("fsVert", "layerBendFrag", .rg16Float, .none)
+        layerDepthPipe = try pipe("fsVert", "layerDepthFrag", .r16Float, .none)
+        stackDepthPipe = try pipe("fsVert", "layerStackDepthFrag", sceneFormat, .none, depth: .write)
         bloomUpPipe = try pipe("fsVert", "bloomUpFrag", sceneFormat, .add)
         bloomTopPipe = try pipe("fsVert", "bloomTopFrag", sceneFormat, .none)
         dofDownPipe = try pipe("fsVert", "dofDownFrag", sceneFormat, .none)
@@ -995,9 +999,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         builder.reset()
         engine.visualizer(for: s.mode).build(builder, rc)
         ensurePalette(s)
-        var layerJobs: [LayerJob] = [LayerJob(st: rootState, rc: rc, cam: cam, layer: nil)]
-        // Layers 2…: each its own look over layer 1's shared settings (node patch applied), own visualizers and camera
         let overlays = s.layers
+        let anyShared = overlays.contains { $0.isVisible && $0.space == .shared }
+        var layerJobs: [LayerJob] = [LayerJob(st: rootState, rc: rc, cam: cam, layer: nil,
+                                              keepDepth: (s.dofAmount > 0.001 && s.dofFocusMode == .depth) || anyShared)]
+        // Layers 2…: each its own look over layer 1's shared settings (node patch applied), own visualizers and camera
+        // (Shared space: layer 1's camera, moved to the layer's place)
         engine.keepLayers(overlays)
         app.camera.keepLayers(Set(overlays.map(\.id)))
         if layerStates.count > 0 { layerStates = layerStates.filter { e in overlays.contains { $0.id == e.key } } }
@@ -1005,19 +1012,22 @@ final class Renderer: NSObject, MTKViewDelegate {
             let st = layerStates[layer.id] ?? LayerGPUState()
             layerStates[layer.id] = st
             var rcL = engine.context(for: layer, root: s, size: sizePt, dt: dt, time: elapsed, frozen: frozen)
-            let camL = app.camera.step(rcL.s.mode, layer: layer.id, dt: dt)
+            let shared = layer.space == .shared
+            let placed = shared ? Self.sharedCamera(cam, layer, size: sizePt) : (app.camera.step(rcL.s.mode, layer: layer.id, dt: dt), Float(1))
+            let camL = placed.0
             rcL.camera = camL
             L = st
             builder.reset()
             engine.visualizer(for: rcL.s.mode, layer: layer.id).build(builder, rcL)
             ensurePalette(rcL.s)
-            layerJobs.append(LayerJob(st: st, rc: rcL, cam: camL, layer: layer))
+            layerJobs.append(LayerJob(st: st, rc: rcL, cam: camL, layer: layer, keepDepth: shared, depthScale: placed.1))
         }
         L = rootState
         // mouse input steers the camera of the settings tab being edited
         let tab = store.activeLayer
-        app.camera.active = tab >= 1 && tab <= overlays.count ? Camera.Key(layer: overlays[tab - 1].id, mode: overlays[tab - 1].s.mode)
-                                                              : Camera.Key(layer: nil, mode: s.mode)
+        app.camera.active = tab >= 1 && tab <= overlays.count && overlays[tab - 1].space == .overlay
+            ? Camera.Key(layer: overlays[tab - 1].id, mode: overlays[tab - 1].s.mode)
+            : Camera.Key(layer: nil, mode: s.mode)   // layer 1 and Shared space layers: the shared camera
         let cpuMs = (CACurrentMediaTime() - cpu0) * 1000
 
         guard let cmd = queue.makeCommandBuffer(), scenes.count == 2,
@@ -1138,6 +1148,10 @@ final class Renderer: NSObject, MTKViewDelegate {
             makeSceneTargets(targetSize.x, targetSize.y)
             guard scenes.count == 2, let paletteTex else { return nil }
             let rc = job.rc, s = rc.s, cam = job.cam
+            let keepD = job.keepDepth
+            if !keepD, depthTargets.values.contains(where: { $0.storageMode != .memoryless && device.hasUnifiedMemory }) {
+                depthTargets = depthTargets.filter { $0.value.storageMode == .memoryless }   // free the real ones
+            }
             let rmEnd = TimeBox()   // this frame's off-screen pass: when it ended on the GPU
             let rmKindNow = builder.shaderMode.flatMap { [.glass, .diamond, .orbs, .ferro, .metaballs, .infinity, .forest, .city, .dreamcast, .anime].contains($0.kind) ? $0.kind : nil }
             let variant = rmKindNow == .infinity ? (builder.shaderMode?.u.p1.y ?? 0) : 0   // Infinity's surface: each costs differently
@@ -1246,7 +1260,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
             if let sd = builder.spectro { writeSpectroRows(sd) }
 
-            depthOn = isRoot && depthDOF
+            depthOn = keepD
             var rmDepth: MTLTexture?
 
             // Glass Stack, Orbs and Diamond are raytraced off-screen at an adaptive resolution, then added into the scene
@@ -1274,9 +1288,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                 hp.colorAttachments[0].loadAction = .clear
                 hp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
                 hp.colorAttachments[0].storeAction = .store
-                let rmD = depthTarget("rm", w, h, keep: isRoot && depthDOF)
-                attachDepth(hp, rmD, keep: isRoot && depthDOF)
-                if isRoot && depthDOF { rmDepth = rmD }
+                let rmD = depthTarget("rm", w, h, keep: keepD)
+                attachDepth(hp, rmD, keep: keepD)
+                if keepD { rmDepth = rmD }
                 // Its own command buffer, so its GPU time can be measured by itself (that's what the scale adapts to).
                 if offscreen != nil, let rmCmd = queue.makeCommandBuffer(), let buf = upload(data, into: &shaderBufs[slot]) {
                     // (not the Forest: its geometry gains ~10 % from overlapping the previous frame's full-screen passes, and
@@ -1313,9 +1327,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                         rmCmd.addCompletedHandler { [st = L] cb in
                             lock.lock(); st.gpuMsShared = (cb.gpuEndTime - cb.gpuStartTime) * 1000; st.rmStartShared = cb.gpuStartTime; rmEnd.t = cb.gpuEndTime; lock.unlock()
                         }
-                        forestGPU?.keepDepth = depthDOF
+                        forestGPU?.keepDepth = keepD
                         forestGPU?.encode(cmd: rmCmd, target: target, input: fin, bands: buf, slot: slot)
-                        if depthDOF, let dt = forestGPU?.depthTexture, let rmD {
+                        if keepD, let dt = forestGPU?.depthTexture, let rmD {
                             // its depth buffer → inverse depth (near plane 0.25 m; 25 m counts as the subject)
                             depthConvert(rmCmd, forestDepthPipe, dt, into: rmD, k: SIMD2(ForestGPU.near, 25))
                         }
@@ -1345,7 +1359,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                             lock.lock(); st.gpuMsShared = (cb.gpuEndTime - cb.gpuStartTime) * 1000; st.rmStartShared = cb.gpuStartTime; rmEnd.t = cb.gpuEndTime; lock.unlock()
                         }
                         cityGPU?.encode(cmd: rmCmd, target: target, input: cin)
-                        if depthDOF, let gt = cityGPU?.distanceTexture, let rmD {
+                        if keepD, let gt = cityGPU?.distanceTexture, let rmD {
                             depthConvert(rmCmd, cityDepthPipe, gt, into: rmD, k: SIMD2(0, 60))   // 60 m counts as the subject
                         }
                         rmCmd.commit()
@@ -1427,9 +1441,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                     p.colorAttachments[0].loadAction = .clear
                     p.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
                     p.colorAttachments[0].storeAction = .store
-                    let sd = depthTarget("splat", w, h, keep: isRoot && depthDOF)
-                    attachDepth(p, sd, keep: isRoot && depthDOF)
-                    if isRoot && depthDOF { splatDepth = sd }
+                    let sd = depthTarget("splat", w, h, keep: keepD)
+                    attachDepth(p, sd, keep: keepD)
+                    if keepD { splatDepth = sd }
                     prof?.render(p, "splat")
                     if let e = cmd.makeRenderCommandEncoder(descriptor: p) {
                         // the same geometry at 1/div resolution: positions and widths are pixels = points × pxScale
@@ -1453,14 +1467,14 @@ final class Renderer: NSObject, MTKViewDelegate {
                 rp.colorAttachments[0].texture = msaaTex
                 rp.colorAttachments[0].resolveTexture = cur
                 rp.colorAttachments[0].storeAction = .multisampleResolve
-                attachDepth(rp, depthTarget("msaa", cur.width, cur.height, keep: isRoot && depthDOF, samples: 4), keep: isRoot && depthDOF,
-                            resolve: isRoot && depthDOF ? depthTarget("scene", cur.width, cur.height, keep: true) : nil)
+                attachDepth(rp, depthTarget("msaa", cur.width, cur.height, keep: keepD, samples: 4), keep: keepD,
+                            resolve: keepD ? depthTarget("scene", cur.width, cur.height, keep: true) : nil)
             } else {
                 rp.colorAttachments[0].texture = cur
                 rp.colorAttachments[0].storeAction = .store
-                attachDepth(rp, depthTarget("scene", cur.width, cur.height, keep: isRoot && depthDOF), keep: isRoot && depthDOF)
+                attachDepth(rp, depthTarget("scene", cur.width, cur.height, keep: keepD), keep: keepD)
             }
-            let sceneDepth = isRoot && depthDOF ? depthTargets["scene"] : nil
+            let sceneDepth = keepD ? depthTargets["scene"] : nil
             prof?.render(rp, "scene")
             if let enc = cmd.makeRenderCommandEncoder(descriptor: rp) {
                 if let sm = builder.shaderMode {
@@ -1598,13 +1612,16 @@ final class Renderer: NSObject, MTKViewDelegate {
             if let o = encodeLayer(job, isRoot: false) { outs.append(o); outJobs.append(job) }
         }
         L = rootState
-        let sceneDepth = root.depth, U = root.U
+        var sceneDepth = root.depth
+        let U = root.U
         // several layers: combined into one picture (and the glow's source, each layer weighted by its own Glow)
         var cur = root.cur
         var glowSource: MTLTexture?
         var glowWide = Float(s.glow)
-        if outs.count > 1, let stacked = stackLayers(cmd, outs, outJobs, rootGlow: C.glow) {
+        if outs.count > 1, let stacked = stackLayers(cmd, outs, outJobs, rootGlow: C.glow,
+                                                     wantDepth: s.dofAmount > 0.001 && s.dofFocusMode == .depth) {
             cur = stacked.picture
+            if let d = stacked.depth { sceneDepth = d }   // Depth focus over the shared world
             glowSource = stacked.glow
             C.glow = stacked.glow != nil ? 1 : 0   // each layer's Glow is in the source already
             glowWide = stacked.glowMax
@@ -1649,9 +1666,6 @@ final class Renderer: NSObject, MTKViewDelegate {
         if s.dofAmount <= 0.001, dofOut != nil {
             dofSrc = nil; dofBlur = nil; dofBlurQ = nil; dofOut = nil
             dofCoc = nil; dofTileA = nil; dofTileB = nil; dofMixH = nil; dofMixQ = nil; dofBlurE = nil; dofMixE = nil; dofLit = nil
-        }
-        if !depthDOF, depthTargets.values.contains(where: { $0.storageMode != .memoryless && device.hasUnifiedMemory }) {
-            depthTargets = depthTargets.filter { $0.value.storageMode == .memoryless }   // free the real ones
         }
 
         // 2. Bloom, soft focus, streak: all start from the scene averaged down to ¼ size
@@ -1962,6 +1976,10 @@ struct SplitMix: RandomNumberGenerator {
 /// to the state of the layer being encoded (`Renderer.L`).
 final class LayerGPUState {
     let builder = FrameBuilder()
+    /// Its depth targets (see Renderer.depthTargets): real while its depth is read (Depth focus, Shared space).
+    var depthTargets: [String: MTLTexture] = [:]
+    /// Shared space: its inverse depth per pixel in the shared world (r16Float), for the stack's depth test.
+    var sharedW: MTLTexture?
     /// Field (Points style): the dots the GPU made this frame (per slot, like the uploaded splat lists)
     var fieldSegBufs: [MTLBuffer?] = .init(repeating: nil, count: Renderer.inFlight)
     /// Spikes: every sphere point computed once per frame (SpikeP, 32 bytes each)
@@ -2028,6 +2046,24 @@ final class LayerGPUState {
 }
 
 extension Renderer {
+    /// Shared space: the camera a layer is drawn with = layer 1's camera, moved to the layer's place: its position
+    /// (x / y = window widths / heights, z = window heights towards the viewer) is turned by layer 1's orbit and
+    /// projected with the scene plane's perspective (the same 2.5 × the short side as the flat modes use); its centre
+    /// lands there (pan), it grows with that perspective and its Size (zoom), and it is turned by Turn / Tilt on top of
+    /// the orbit. Returns the camera and the perspective factor (its inverse depths are scaled by it).
+    static func sharedCamera(_ root: CameraState, _ l: VizLayer, size: SIMD2<Float>) -> (CameraState, Float) {
+        let p = SIMD3<Float>(Float(l.x) * size.x, Float(l.y) * size.y, Float(l.z) * size.y)
+        let v = root.rotation * p
+        let P = 2.5 * min(size.x, size.y)
+        let k = P / max(0.15 * P, P - v.z)
+        var c = root
+        c.pan = root.pan + SIMD2(v.x, -v.y) * k * root.zoom
+        c.zoom = root.zoom * Float(max(0.05, l.scale)) * k
+        c.yaw = root.yaw + Float(l.turn * .pi / 180)
+        c.pitch = min(1.5, max(-1.5, root.pitch + Float(l.tilt * .pi / 180)))
+        return (c, k)
+    }
+
     /// Modes whose picture has solid surfaces (dark ones too): their alpha is their coverage. The others are light on
     /// black: as overlays their brightness is their coverage.
     static let coverageKinds: Set<ShaderModeKind> = [.metaballs, .ferro, .infinity, .forest, .city, .dreamcast, .anime]
@@ -2044,8 +2080,8 @@ extension Renderer {
 
     /// Several layers: puts the overlays over layer 1 (blend, opacity, position, turn, size) into `stackTex`, and makes
     /// the glow's ¼-size source (each layer weighted by its own Glow) in `glowSrc` if any layer glows.
-    fileprivate func stackLayers(_ cmd: MTLCommandBuffer, _ outs: [LayerOut], _ jobs: [LayerJob], rootGlow: Float)
-        -> (picture: MTLTexture, glow: MTLTexture?, glowMax: Float)? {
+    fileprivate func stackLayers(_ cmd: MTLCommandBuffer, _ outs: [LayerOut], _ jobs: [LayerJob], rootGlow: Float, wantDepth: Bool)
+        -> (picture: MTLTexture, glow: MTLTexture?, glowMax: Float, depth: MTLTexture?)? {
         let w = targetSize.x, h = targetSize.y
         func tex(_ w: Int, _ h: Int) -> MTLTexture? {
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: sceneFormat, width: max(1, w), height: max(1, h), mipmapped: false)
@@ -2057,8 +2093,11 @@ extension Renderer {
         guard let stackTex, let bloomA, let blankTex else { return nil }
         if glowSrc?.width != bloomA.width || glowSrc?.height != bloomA.height { glowSrc = tex(bloomA.width, bloomA.height) }
         let n = min(outs.count - 1, 4)
-        var u = [SIMD4<Float>](repeating: .zero, count: 13)
-        u[0] = SIMD4(Float(n), Float(w) / Float(max(h, 1)), rootGlow, 0)
+        let anyShared = (0..<n).contains { jobs[$0 + 1].layer?.space == .shared }
+        let rootKind = jobs[0].st.builder.shaderMode?.kind
+        var u = [SIMD4<Float>](repeating: .zero, count: 18)
+        u[0] = SIMD4(Float(n), Float(w) / Float(max(h, 1)), rootGlow, rootKind.map { Self.coverageKinds.contains($0) } == true ? 1 : 0)
+        u[1] = SIMD4(anyShared ? 1 : 0, 0, 0, 0)
         var anyGlow = rootGlow > 0
         var glowMax: Float = rootGlow > 0 ? Float(jobs[0].rc.s.glow) : 0
         for i in 0..<n {
@@ -2067,11 +2106,15 @@ extension Renderer {
             let kind = job.st.builder.shaderMode?.kind
             let g = Self.glowWeight(job.rc, kind)
             if g > 0 { anyGlow = true; glowMax = max(glowMax, Float(job.rc.s.glow)) }
-            u[1 + i * 3] = SIMD4(layer.blend.shaderIndex, Float(min(1, max(0, layer.opacity))),
-                                 kind.map { Self.coverageKinds.contains($0) } == true ? 1 : 0, g)
-            u[2 + i * 3] = SIMD4(Float(layer.x), Float(layer.y), Float(layer.rotate * .pi / 180), 1 / Float(max(0.05, layer.scale)))
+            let o = 2 + i * 4
+            let shared = layer.space == .shared
+            u[o] = SIMD4(layer.blend.shaderIndex, Float(min(1, max(0, layer.opacity))),
+                         kind.map { Self.coverageKinds.contains($0) } == true ? 1 : 0, g)
+            u[o + 1] = shared ? SIMD4(0, 0, 0, 1)   // placed by its camera
+                : SIMD4(Float(layer.x), Float(layer.y), Float(layer.rotate * .pi / 180), 1 / Float(max(0.05, layer.scale)))
+            u[o + 3] = SIMD4(shared ? 1 : 0, 0, 0, 0)
             let m = Float(min(1, max(0, layer.mask)))
-            u[3 + i * 3] = SIMD4(Float(min(1, max(0, layer.distort))), Float(0.002 + 0.03 * min(1, max(0, layer.distortSoft))),
+            u[o + 2] = SIMD4(Float(min(1, max(0, layer.distort))), Float(0.002 + 0.03 * min(1, max(0, layer.distortSoft))),
                                  layer.maskInvert ? -m : m, Float(min(1, max(0, layer.tint))))
         }
         let layerTex = (0..<4).map { i in i < n ? outs[i + 1].cur : blankTex }
@@ -2108,27 +2151,71 @@ extension Renderer {
             guard let t4 = st.bendTex4, let t16 = st.bendTex16, let bf = st.bendField else { continue }
             down(t4, box4Pipe, outs[i + 1].cur)
             down(t16, box4Pipe, t4)
-            down(bf, bendPipe, t4, t16, [u[0], u[1 + i * 3], u[2 + i * 3], u[3 + i * 3]])
+            down(bf, bendPipe, t4, t16, [u[0], u[2 + i * 4], u[3 + i * 4], u[4 + i * 4], u[5 + i * 4]])
             bend[i] = bf
         }
-        func run(_ dst: MTLTexture, _ pipe: MTLRenderPipelineState, _ label: String) {
+        // Shared space: every shared layer's (and layer 1's) inverse depth in the shared world, for the depth test
+        var wTex = [MTLTexture](repeating: blankTex, count: 5)
+        for k in 0...n {
+            let job = jobs[k], st = outs[k].st
+            guard anyShared, job.isShared else { st.sharedW = nil; continue }
+            if st.sharedW?.width != w || st.sharedW?.height != h {
+                let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r16Float, width: max(1, w), height: max(1, h), mipmapped: false)
+                d.usage = [.renderTarget, .shaderRead]
+                d.storageMode = .private
+                st.sharedW = device.makeTexture(descriptor: d)
+            }
+            guard let wt = st.sharedW else { continue }
+            let p = MTLRenderPassDescriptor()
+            p.colorAttachments[0].texture = wt
+            p.colorAttachments[0].loadAction = .dontCare
+            p.colorAttachments[0].storeAction = .store
+            prof?.render(p, "layerDepth")
+            guard let e = cmd.makeRenderCommandEncoder(descriptor: p) else { continue }
+            var P = SIMD4<Float>(job.rc.s.isVolumetric ? 1 : 0, job.depthScale, outs[k].depth != nil ? 1 : 0, 0)
+            var U = outs[k].U
+            e.setRenderPipelineState(layerDepthPipe)
+            e.setFragmentTexture(outs[k].depth ?? blankTex, index: 0)
+            e.setFragmentBytes(&P, length: 16, index: 0)
+            e.setFragmentBytes(&U, length: MemoryLayout<GPUUniforms>.stride, index: 1)
+            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            e.endEncoding()
+            wTex[k] = wt
+        }
+        let depthOut = wantDepth && anyShared
+        if depthOut {
+            if stackDepthTex?.width != w || stackDepthTex?.height != h {
+                let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: Renderer.depthFormat, width: max(1, w), height: max(1, h), mipmapped: false)
+                d.usage = [.renderTarget, .shaderRead]
+                d.storageMode = .private
+                stackDepthTex = device.makeTexture(descriptor: d)
+            }
+        } else { stackDepthTex = nil }
+        func run(_ dst: MTLTexture, _ pipe: MTLRenderPipelineState, _ label: String, depth: MTLTexture? = nil) {
             let p = MTLRenderPassDescriptor()
             p.colorAttachments[0].texture = dst
             p.colorAttachments[0].loadAction = .dontCare
             p.colorAttachments[0].storeAction = .store
+            if let depth {
+                p.colorAttachments[1].texture = depth
+                p.colorAttachments[1].loadAction = .dontCare
+                p.colorAttachments[1].storeAction = .store
+            }
             prof?.render(p, label)
             guard let e = cmd.makeRenderCommandEncoder(descriptor: p) else { return }
             e.setRenderPipelineState(pipe)
             e.setFragmentTexture(outs[0].cur, index: 0)
             e.setFragmentTextures(layerTex, range: 1..<5)
             e.setFragmentTextures(bend, range: 5..<9)
+            e.setFragmentTextures(wTex, range: 9..<14)
             e.setFragmentBytes(u, length: u.count * 16, index: 0)
             e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             e.endEncoding()
         }
-        run(stackTex, stackPipe, "layers")
+        if depthOut, let sd = stackDepthTex { run(stackTex, stackDepthPipe, "layers", depth: sd) }
+        else { run(stackTex, stackPipe, "layers") }
         if anyGlow, let glowSrc { run(glowSrc, glowStackPipe, "layerGlow") }
-        return (stackTex, anyGlow ? glowSrc : nil, glowMax)
+        return (stackTex, anyGlow ? glowSrc : nil, glowMax, depthOut ? stackDepthTex : nil)
     }
 }
 
@@ -2139,6 +2226,11 @@ struct LayerJob {
     let cam: CameraState
     /// nil = layer 1
     let layer: VizLayer?
+    /// Its depth is read (Depth focus for layer 1, Shared space).
+    var keepDepth = false
+    /// Shared space: how much nearer its place is than the subject (perspective of its position): × its inverse depth.
+    var depthScale: Float = 1
+    var isShared: Bool { layer == nil || layer?.space == .shared }
 }
 
 /// What encoding a layer left: its picture (this frame's scene target), depth (layer 1 with Depth focus), uniforms,

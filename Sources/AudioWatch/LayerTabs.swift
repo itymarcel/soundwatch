@@ -7,7 +7,7 @@ import SwiftUI
 extension VizSettings {
     /// What the tab bar shows of each overlay (only changes when a mode or visibility does: the bar isn't redrawn
     /// while a layer's sliders move).
-    var layerTabs: [LayerTabInfo] { layers.map { LayerTabInfo(id: $0.id, mode: $0.s.mode, hidden: $0.hidden) } }
+    var layerTabs: [LayerTabInfo] { layers.map { LayerTabInfo(id: $0.id, mode: $0.s.mode, hidden: $0.hidden, space: $0.space) } }
 
     /// Overlay `i` (1… = `layers[i − 1]`); a layer that no longer exists reads as a blank one, writes are dropped.
     subscript(layerAt i: Int) -> VizLayer {
@@ -21,6 +21,7 @@ struct LayerTabInfo: Equatable {
     let id: UUID
     let mode: VizMode
     let hidden: Bool
+    let space: LayerSpace
 }
 
 extension SettingsStore {
@@ -78,9 +79,9 @@ struct LayerTabs: View {
         let tabs = store.v[\.layerTabs]
         let active = store.activeLayer
         HStack(spacing: 4) {
-            tab(0, mode: store.v[\.mode], hidden: false, active: active == 0, count: tabs.count)
+            tab(0, mode: store.v[\.mode], hidden: false, space: nil, active: active == 0, count: tabs.count)
             ForEach(Array(tabs.enumerated()), id: \.element.id) { k, t in
-                tab(k + 1, mode: t.mode, hidden: t.hidden, active: active == k + 1, count: tabs.count)
+                tab(k + 1, mode: t.mode, hidden: t.hidden, space: t.space, active: active == k + 1, count: tabs.count)
             }
             Button { store.addLayer() } label: {
                 Image(systemName: "plus").font(.system(size: 10, weight: .semibold))
@@ -96,10 +97,13 @@ struct LayerTabs: View {
         .padding(.horizontal, 2)
     }
 
-    private func tab(_ i: Int, mode: VizMode, hidden: Bool, active: Bool, count: Int) -> some View {
+    private func tab(_ i: Int, mode: VizMode, hidden: Bool, space: LayerSpace?, active: Bool, count: Int) -> some View {
         HStack(spacing: 4) {
             Text("\(i + 1)").font(.system(size: 10, weight: .bold)).monospacedDigit()
             Image(systemName: hidden ? "eye.slash" : mode.symbol).font(.system(size: 10))
+            if space == .overlay {   // 2D overlays are marked; shared layers look like layer 1
+                Image(systemName: LayerSpace.overlay.symbol).font(.system(size: 8)).opacity(0.7)
+            }
             if active { Text(mode.title).font(.system(size: 11, weight: .medium)).lineLimit(1) }
         }
         .padding(.horizontal, 7).frame(height: 20)
@@ -108,8 +112,9 @@ struct LayerTabs: View {
         .background(RoundedRectangle(cornerRadius: 5).fill(active ? Color.accentColor.opacity(0.45) : Color.white.opacity(0.07)))
         .contentShape(RoundedRectangle(cornerRadius: 5))
         .onTapGesture { store.activeLayer = i }
-        .help(i == 0 ? "Layer 1: \(mode.title), at the bottom. Click to edit it; right-click for more."
-                     : "Layer \(i + 1): \(mode.title), over the layers left of it. Click to edit it; right-click for more.")
+        .help(i == 0 ? "Layer 1: \(mode.title), at the bottom; its camera is the shared camera. Click to edit it; right-click for more."
+                     : space == .overlay ? "Layer \(i + 1): \(mode.title), a 2D overlay over the layers left of it. Click to edit it; right-click for more."
+                     : "Layer \(i + 1): \(mode.title), in the shared space with layer 1. Click to edit it; right-click for more.")
         .contextMenu {
             if i > 0 {
                 Button(hidden ? "Show" : "Hide") { store.toggleLayerHidden(i) }
@@ -132,13 +137,19 @@ struct LayerTabs: View {
     }
 }
 
-/// Tab 2…: how the layer is put over the ones below it and where it sits on screen.
+/// Tab 2…: where the layer lives (Shared space / 2D overlay), how it is blended and where it sits.
 struct LayerPlacementSection: View {
     @Bindable var store: SettingsStore
 
     var body: some View {
         let i = store.activeLayer
+        let shared = store.v[\.[layerAt: i].space] == .shared
         FoldSection("Blend & position", icon: "square.on.square") {
+            Picker("Space", selection: store.binding(\.[layerAt: i].space)) {
+                ForEach(LayerSpace.allCases) { Label($0.title, systemImage: $0.symbol).tag($0) }
+            }
+            .controlSize(.small)
+            .help(LayerSpace.shared.help + "\n\n" + LayerSpace.overlay.help)
             Picker("Blend", selection: store.binding(\.[layerAt: i].blend)) {
                 ForEach(LayerBlend.allCases) { Text($0.title).tag($0) }
             }
@@ -146,18 +157,29 @@ struct LayerPlacementSection: View {
             .help(store.v[\.[layerAt: i].blend].help)
             SliderRow("Opacity", store.binding(\.[layerAt: i].opacity), 0...1, "%.2f")
             SliderRow("X", store.binding(\.[layerAt: i].x), -1...1, "%+.2f")
-                .help("Moves the layer sideways: ±1 = a whole window width.")
+                .help(shared ? "Moves the layer sideways in the shared space (±1 = a window width at layer 1's distance); it moves with the camera."
+                             : "Moves the layer sideways: ±1 = a whole window width.")
             SliderRow("Y", store.binding(\.[layerAt: i].y), -1...1, "%+.2f")
-                .help("Moves the layer up (+) or down (−): ±1 = a whole window height.")
-            SliderRow("Rotation", store.binding(\.[layerAt: i].rotate), -180...180, "%+.0f°")
+                .help(shared ? "Moves the layer up (+) or down (−) in the shared space (±1 = a window height)."
+                             : "Moves the layer up (+) or down (−): ±1 = a whole window height.")
+            if shared {
+                SliderRow("Depth", store.binding(\.[layerAt: i].z), -1...1, "%+.2f")
+                    .help("Moves the layer towards you (+) or away (−): it grows or shrinks with the perspective, and goes in front of or behind layer 1 and the other shared layers.")
+                SliderRow("Turn", store.binding(\.[layerAt: i].turn), -180...180, "%+.0f°")
+                    .help("Turns the layer around its upright axis, on top of the camera's orbit.")
+                SliderRow("Tilt", store.binding(\.[layerAt: i].tilt), -90...90, "%+.0f°")
+                    .help("Tilts the layer towards or away from you, on top of the camera's orbit.")
+            } else {
+                SliderRow("Rotation", store.binding(\.[layerAt: i].rotate), -180...180, "%+.0f°")
+            }
             SliderRow("Size", store.binding(\.[layerAt: i].scale), 0.1...3, "%.2f×")
-                .help("1 = the layer fills the window.")
+                .help(shared ? "1 = the size the mode has on its own." : "1 = the layer fills the window.")
             HStack(spacing: 8) {
                 Toggle("Hidden", isOn: store.binding(\.[layerAt: i].hidden))
                 Spacer()
                 Button("Reset position") {
                     var l = store.s[layerAt: i]
-                    l.x = 0; l.y = 0; l.rotate = 0; l.scale = 1
+                    l.x = 0; l.y = 0; l.z = 0; l.rotate = 0; l.turn = 0; l.tilt = 0; l.scale = 1
                     store.s[layerAt: i] = l
                 }
             }

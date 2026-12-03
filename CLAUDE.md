@@ -994,6 +994,8 @@ from the 11-14/15 session plus: mode renamed Ferrofluid (Band slider removed, sh
 reset on sliders and labels, preset stepping (← / →, chevrons), Nodes as a bottom panel, hints removed under the mode / warp / media controls,
 Mode above Quick controls. `StickmenViz.swift.disabled` is a leftover of an undone session (doesn't compile: its `stick*` settings are gone).
 
+## 2026-12-03: released v1.51 (Layers: up to 5 modes, shared 3D space / 2D overlay, effects on layers below, Audio group)
+
 ## 2026-11-26: released v1.49 (Anime mode, layers as 3D cards, shake removed, built-in presets = the user's whole list of 24)
 
 `DefaultPresets.json` regenerated from the user's saved presets + cameras (sorted by name; `imgPath` / `mediaPath` / audio input

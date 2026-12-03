@@ -29,7 +29,7 @@ enum Changelog {
     }
 
     static let releases: [Release] = [
-        Release(version: "1.51", date: "2026-12-03 16:00", items: [   // date: set at release
+        Release(version: "1.51", date: "2026-12-03 17:10", items: [
             Item(kind: .new, area: "LAYERS", title: "Layers",
                  text: "Stack up to five modes. The tabs under Presets switch between layers; + adds one. Each layer has its own mode, shape, response, colour and feedback settings."),
             Item(kind: .new, area: "LAYERS", title: "Shared space or 2D overlay",

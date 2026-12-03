@@ -66,7 +66,8 @@ After a rebuild macOS may ask for the audio permission again.
 Drag to rotate, right-drag or two-finger scroll to pan, scroll or pinch to zoom, ⌘-drag to move the window.
 The mode bar at the top and the help, nodes and settings buttons (top right) fade out when the mouse is idle. **?** shows a short intro again (it also appears on first launch).
 Set the background opacity to 0 for a see-through overlay. **Anti-aliasing** (Window group, on by default) smooths edges; turn it off for speed on a slow Mac.
-**Input** (Response group) chooses what soundwatch listens to: system audio (default) or a microphone / audio interface input (macOS asks for microphone access the first time).
+**Input** (Audio group) chooses what soundwatch listens to: system audio (default) or a microphone / audio interface input (macOS asks for microphone access the first time).
+**Layers**: the tabs under Presets stack up to five modes. Each layer has its own mode and look; it either shares layer 1's 3D space (same camera, placed with X / Y / Depth / Turn / Tilt / Size, hidden behind nearer things) or lies on top as a flat 2D overlay. Blend & position sets blend mode and opacity; a layer can also distort, mask or tint the layers below it. The groups below the "All layers" line (Camera, Audio, Media, Distortion, Post-processing, Window) apply to every layer.
 The settings and the nodes can each be **detached** into a window of their own (the window button at their top right; the same button puts them back).
 Every slider the nodes can drive has a small **node** icon after its value: click it to add a Parameter node for that setting to the node editor (the editor opens if it's closed). The icon turns orange while a node drives the setting.
 While you use the settings or the node editor, heavy scenes render at a third of the resolution so the panels stay responsive; full resolution comes back as soon as you stop.

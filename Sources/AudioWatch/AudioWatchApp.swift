@@ -55,13 +55,13 @@ struct VizCommands: Commands {
     var body: some Commands {
         CommandMenu("Visualizer") {
             ForEach(Array(VizMode.stable.prefix(9).enumerated()), id: \.element) { i, mode in
-                Button(mode.title) { store.s.mode = mode }
+                Button(mode.title) { store.v.mode = mode }
                     .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: [])
                     .disabled(app.textEditing)
             }
             Menu("Experimental") {
                 ForEach(VizMode.experimental) { mode in
-                    Button(mode.title) { store.s.mode = mode }
+                    Button(mode.title) { store.v.mode = mode }
                 }
             }
             Divider()

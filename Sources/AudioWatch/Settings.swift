@@ -863,6 +863,9 @@ struct VizSettings: Codable, Equatable {
     var chromeEnv: ChromeEnvironment = .studio
     /// The node patch (Nodes window): music features → modifiers → parameters.
     var nodes = NodeGraph()
+    /// Layers 2… (this struct is layer 1 + the settings shared by all layers): each a 2D overlay with its own mode
+    /// and look, drawn over layer 1 in list order. At most `VizLayer.maxCount` − 1. Always empty inside a layer.
+    var layers: [VizLayer] = []
 
     // Post-processing (colour grade + effects on the final image)
     var brightness: Double = 0
@@ -963,12 +966,200 @@ struct VizSettings: Codable, Equatable {
     var audioInputName: String = ""
 }
 
+/// How a layer is put over the layers below it (fixed shader numbers: don't renumber).
+enum LayerBlend: String, Codable, CaseIterable, Identifiable {
+    case normal, add, screen, multiply, overlay, softLight, difference, lighten, darken
+    var id: String { rawValue }
+    init(from decoder: Decoder) throws {
+        self = LayerBlend(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .normal
+    }
+    var title: String {
+        switch self {
+        case .normal: "Normal"
+        case .add: "Add"
+        case .screen: "Screen"
+        case .multiply: "Multiply"
+        case .overlay: "Overlay"
+        case .softLight: "Soft light"
+        case .difference: "Difference"
+        case .lighten: "Lighten"
+        case .darken: "Darken"
+        }
+    }
+    var help: String {
+        switch self {
+        case .normal: "Covers what's below where it's bright (black is see-through)."
+        case .add: "Adds its light to the layers below: everything gets brighter."
+        case .screen: "Like Add, but bright areas don't burn out to white as fast."
+        case .multiply: "Darkens the layers below with its colours: only its own bright parts show through."
+        case .overlay: "More contrast: brightens the bright parts below and darkens the dark ones, tinted by this layer."
+        case .softLight: "A gentle version of Overlay."
+        case .difference: "Subtracts: where both are bright the colours flip, like a negative."
+        case .lighten: "Keeps the brighter of this layer and the layers below."
+        case .darken: "Keeps the darker of this layer and the layers below."
+        }
+    }
+    var shaderIndex: Float {
+        switch self {
+        case .normal: 0
+        case .add: 1
+        case .screen: 2
+        case .multiply: 3
+        case .overlay: 4
+        case .softLight: 5
+        case .difference: 6
+        case .lighten: 7
+        case .darken: 8
+        }
+    }
+}
+
+/// A layer above layer 1: its own look (`s`; only the per-layer settings are used, the shared ones come from layer 1,
+/// see `VizSettings.globalFields`), how it's put over the layers below, and where it sits on screen (a 2D overlay:
+/// the main camera doesn't move it; it has its own camera for its mode).
+struct VizLayer: Codable, Equatable, Identifiable {
+    static let maxCount = 5   // layers in all, layer 1 included
+    var id = UUID()
+    var s = VizSettings()
+    var blend: LayerBlend = .normal
+    var opacity: Double = 1
+    /// Offset as a share of the window (1 = a whole width / height; + = right / up), turn in degrees, size (1 = the window).
+    var x: Double = 0
+    var y: Double = 0
+    var rotate: Double = 0
+    var scale: Double = 1
+    var hidden = false
+    /// What it does to the layers below it (each 0…1, independent of its own Opacity): bends them along its light
+    /// (Softness = how wide a slope it measures), shows them only where it is bright (inverted: cuts them out there),
+    /// colours them with its colours.
+    var distort: Double = 0
+    var distortSoft: Double = 0.3
+    var mask: Double = 0
+    var maskInvert = false
+    var tint: Double = 0
+
+    init(s: VizSettings = VizSettings()) { self.s = s; self.s.layers = [] }
+
+    /// Draws anything at all (its own picture or an effect on the layers below).
+    var isVisible: Bool { !hidden && (opacity > 0.001 || distort > 0.001 || mask > 0.001 || tint > 0.001) }
+
+    private enum K: String, CodingKey { case id, s, blend, opacity, x, y, rotate, scale, hidden, distort, distortSoft, mask, maskInvert, tint }
+    /// Tolerant: missing fields take their defaults, and the look is merged over the defaults like saved settings
+    /// (so layers saved before a setting existed still load).
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: K.self)
+        id = (try? c.decode(UUID.self, forKey: .id)) ?? UUID()
+        if let raw = try? c.decode(JSONValue.self, forKey: .s), case .object = raw,
+           let dict = raw.any as? [String: Any], let merged = VizSettings.decodeMerged(dict) { s = merged }
+        s.layers = []
+        blend = (try? c.decode(LayerBlend.self, forKey: .blend)) ?? .normal
+        opacity = (try? c.decode(Double.self, forKey: .opacity)) ?? 1
+        x = (try? c.decode(Double.self, forKey: .x)) ?? 0
+        y = (try? c.decode(Double.self, forKey: .y)) ?? 0
+        rotate = (try? c.decode(Double.self, forKey: .rotate)) ?? 0
+        scale = (try? c.decode(Double.self, forKey: .scale)) ?? 1
+        hidden = (try? c.decode(Bool.self, forKey: .hidden)) ?? false
+        distort = (try? c.decode(Double.self, forKey: .distort)) ?? 0
+        distortSoft = (try? c.decode(Double.self, forKey: .distortSoft)) ?? 0.3
+        mask = (try? c.decode(Double.self, forKey: .mask)) ?? 0
+        maskInvert = (try? c.decode(Bool.self, forKey: .maskInvert)) ?? false
+        tint = (try? c.decode(Double.self, forKey: .tint)) ?? 0
+    }
+}
+
+/// Any JSON value (decodes whatever is there; `any` = Foundation objects for JSONSerialization).
+enum JSONValue: Decodable {
+    case null, bool(Bool), number(Double), string(String), array([JSONValue]), object([String: JSONValue])
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if c.decodeNil() { self = .null }
+        else if let b = try? c.decode(Bool.self) { self = .bool(b) }
+        else if let n = try? c.decode(Double.self) { self = .number(n) }
+        else if let t = try? c.decode(String.self) { self = .string(t) }
+        else if let a = try? c.decode([JSONValue].self) { self = .array(a) }
+        else { self = .object(try c.decode([String: JSONValue].self)) }
+    }
+    var any: Any {
+        switch self {
+        case .null: NSNull()
+        case .bool(let b): b
+        case .number(let n): n
+        case .string(let t): t
+        case .array(let a): a.map(\.any)
+        case .object(let o): o.mapValues(\.any)
+        }
+    }
+}
+
+extension VizSettings {
+    /// Settings shared by all layers (audio analysis, node patch, camera lens, distortion, post-processing, media,
+    /// window, presets): kept in layer 1's struct; a layer's own copies are ignored. Everything else is per layer.
+    static let globalFields: [(key: AnyKeyPath, copy: (inout VizSettings, VizSettings) -> Void)] = {
+        func g<T>(_ kp: WritableKeyPath<VizSettings, T>) -> (key: AnyKeyPath, copy: (inout VizSettings, VizSettings) -> Void) {
+            (kp, { $0[keyPath: kp] = $1[keyPath: kp] })
+        }
+        return [
+            // audio analysis (one analyser for all layers)
+            g(\.fftSize), g(\.lowLatency), g(\.avSync), g(\.beatLock), g(\.audioInput), g(\.audioInputName),
+            g(\.nodes),
+            // camera lens (depth of field)
+            g(\.dofAmount), g(\.dofFocusMode), g(\.dofFocus), g(\.dofRange), g(\.dofBokeh), g(\.dofNoise),
+            // distortion + post-processing
+            g(\.distort), g(\.distortAmt), g(\.distortScale), g(\.distortSpeed),
+            g(\.brightness), g(\.contrast), g(\.saturation), g(\.hueRotate), g(\.aberration), g(\.pixelate),
+            g(\.posterize), g(\.invert), g(\.softFocus), g(\.streak), g(\.fringe), g(\.filmGrain), g(\.grainSize),
+            g(\.scanlines), g(\.vignette), g(\.flicker),
+            // media layer
+            g(\.mediaPath), g(\.mediaBlend), g(\.mediaFit), g(\.mediaOpacity), g(\.mediaDisplace), g(\.mediaBlur),
+            g(\.mediaScale), g(\.mediaX), g(\.mediaY), g(\.mediaRotate), g(\.mediaTile), g(\.mediaKaleido),
+            g(\.mediaDrift), g(\.mediaDriftDir), g(\.mediaSpin), g(\.mediaWander), g(\.mediaBeatZoom), g(\.mediaBreathe),
+            g(\.mediaShake), g(\.mediaJump), g(\.mediaSpeed), g(\.mediaPulse),
+            // window, presets, always overwrite
+            g(\.bgOpacity), g(\.bgRed), g(\.bgGreen), g(\.bgBlue), g(\.showFPS), g(\.antialias),
+            g(\.presetLoop), g(\.presetLoopBeats), g(\.presetLoopRandom),
+            g(\.owOn), g(\.owRed), g(\.owGreen), g(\.owBlue), g(\.owOpacity),
+        ]
+    }()
+    static let globalKeys: Set<AnyKeyPath> = Set(globalFields.map(\.key))
+    /// Never read from a layer's own look by the settings views: the shared settings and the node patch's views.
+    static let unroutedKeys: Set<AnyKeyPath> = globalKeys.union([\VizSettings.layers, \VizSettings.nodeLayout,
+        \VizSettings.nodesEnabled, \VizSettings.modeLayers, \VizSettings.nodeLayers])
+
+    /// What layer `layer` draws with: its own look + the shared settings from here (layer 1).
+    func settings(for layer: VizLayer) -> VizSettings {
+        var o = layer.s
+        for f in Self.globalFields { f.copy(&o, self) }
+        o.layers = []
+        return o
+    }
+
+    /// The look of layer `i` (0 = layer 1 = this struct itself is not meant here: 1… = `layers[i − 1]`). Reading a
+    /// layer that no longer exists gives the defaults; writing it does nothing (stale bindings after a delete).
+    subscript(layerLook i: Int) -> VizSettings {
+        get { i >= 1 && i <= layers.count ? layers[i - 1].s : VizSettings.blank }
+        set { if i >= 1 && i <= layers.count { layers[i - 1].s = newValue } }
+    }
+    static let blank = VizSettings()
+
+    /// Merges saved values over defaults so new settings fields never break old saves or presets.
+    static func decodeMerged(_ saved: [String: Any]) -> VizSettings? {
+        guard let defData = try? JSONEncoder().encode(VizSettings()),
+              var merged = (try? JSONSerialization.jsonObject(with: defData)) as? [String: Any] else { return nil }
+        merged.merge(saved) { _, new in new }
+        // Depth of field had only the Centre focus before the Depth one existed: looks saved with it keep it
+        if saved["dofAmount"] != nil && saved["dofFocusMode"] == nil { merged["dofFocusMode"] = DofFocusMode.centre.rawValue }
+        guard let data = try? JSONSerialization.data(withJSONObject: merged) else { return nil }
+        return try? JSONDecoder().decode(VizSettings.self, from: data)
+    }
+}
+
 @Observable
 final class SettingsStore {
     // Keys keep the app's old name (AudioViz) so existing settings and presets carry over.
     private static let key = "AudioViz.settings.v2"
     private static let presetsKey = "AudioViz.presets.v1"
     private static let presetCamerasKey = "AudioViz.presetCameras.v1"
+    private static let presetLayerCamerasKey = "AudioViz.presetLayerCameras.v1"
     /// Names of the built-in presets already offered once, so deleting one keeps it gone.
     private static let seededKey = "AudioViz.defaultPresetsSeeded.v1"
     /// Debug runs (AUDIOWATCH_SETTINGS) never write anything back.
@@ -976,7 +1167,16 @@ final class SettingsStore {
         && ProcessInfo.processInfo.environment["AUDIOWATCH_PRESET"] == nil
 
     var s: VizSettings {
-        didSet { if s != oldValue { scheduleSave(); notifyFields(from: oldValue) } }
+        didSet {
+            if s != oldValue { scheduleSave(); notifyFields(from: oldValue) }
+            // later, not at once: resetToDefault swaps in a blank look for a moment and puts this one back
+            if activeLayer > s.layers.count {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.activeLayer > self.s.layers.count else { return }
+                    self.activeLayer = self.s.layers.count
+                }
+            }
+        }
     }
 
     // MARK: per-setting observation
@@ -1032,12 +1232,30 @@ final class SettingsStore {
     private(set) var presets: [String: VizSettings] = [:]
     /// The camera view (for the preset's mode) saved with each preset.
     private(set) var presetCameras: [String: CameraState] = [:]
+    /// The overlays' own camera views saved with each preset: preset → layer id → view.
+    @ObservationIgnored private var presetLayerCameras: [String: [String: CameraState]] = [:]
     var presetNames: [String] { presets.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending } }
 
     /// The built-in preset a fresh install starts with.
     static let firstLaunchPresetName = "Ember Phase"
     /// The preset shown in the picker (not saved). Picking one applies it; launch and auto-loop set it after applying.
     var selectedPreset = ""
+    /// The settings tab being edited: 0 = layer 1, 1… = `s.layers[i − 1]` (not saved).
+    var activeLayer = 0
+
+    /// Where the settings panel reads and writes `kp`: layer 1's struct for shared settings (`VizSettings.globalKeys`,
+    /// the node patch) and on layer 1's tab, else the active layer's own look. Reading this tracks the active tab.
+    func routed<T>(_ kp: WritableKeyPath<VizSettings, T>) -> WritableKeyPath<VizSettings, T> {
+        let i = activeLayer
+        guard i > 0, !VizSettings.unroutedKeys.contains(kp) else { return kp }
+        return (\VizSettings.[layerLook: i]).appending(path: kp)
+    }
+    func routed<T>(_ kp: KeyPath<VizSettings, T>) -> KeyPath<VizSettings, T> {
+        if let w = kp as? WritableKeyPath<VizSettings, T> { return routed(w) }
+        let i = activeLayer
+        guard i > 0, !VizSettings.unroutedKeys.contains(kp) else { return kp }
+        return (\VizSettings.[layerLook: i] as KeyPath<VizSettings, VizSettings>).appending(path: kp)
+    }
     /// Set on a fresh install: that preset's camera view, for the main view to apply once (it clears this).
     var launchCamera: CameraState?
 
@@ -1051,6 +1269,8 @@ final class SettingsStore {
         presets = Self.loadPresets()
         if let data = UserDefaults.standard.data(forKey: Self.presetCamerasKey),
            let cams = try? JSONDecoder().decode([String: CameraState].self, from: data) { presetCameras = cams }
+        if let data = UserDefaults.standard.data(forKey: Self.presetLayerCamerasKey),
+           let cams = try? JSONDecoder().decode([String: [String: CameraState]].self, from: data) { presetLayerCameras = cams }
         seedDefaultPresets()
         if fresh && Self.persist, presets[Self.firstLaunchPresetName] != nil {
             launchCamera = applyPreset(Self.firstLaunchPresetName)
@@ -1121,12 +1341,18 @@ final class SettingsStore {
         guard !n.isEmpty else { return }
         presets[n] = s
         presetCameras[n] = camera
+        var layerCams: [String: CameraState] = [:]
+        if let cam = AppState.shared?.camera {
+            for l in s.layers { let c = cam.state(for: l.s.mode, layer: l.id); if !c.isDefault { layerCams[l.id.uuidString] = c } }
+        }
+        presetLayerCameras[n] = layerCams.isEmpty ? nil : layerCams
         savePresets()
     }
 
     func deletePreset(_ name: String) {
         presets[name] = nil
         presetCameras[name] = nil
+        presetLayerCameras[name] = nil
         savePresets()
     }
 
@@ -1135,6 +1361,11 @@ final class SettingsStore {
         guard var p = presets[name] else { return nil }
         Self.keepWindow(from: s, into: &p)
         s = p
+        // the overlays' own views (layer 1's view is returned: the caller sets it)
+        if let cam = AppState.shared?.camera {
+            let saved = presetLayerCameras[name] ?? [:]
+            for l in p.layers { cam.set(saved[l.id.uuidString] ?? CameraState(), for: l.s.mode, layer: l.id) }
+        }
         return presetCameras[name]
     }
 
@@ -1201,6 +1432,7 @@ final class SettingsStore {
         guard Self.persist else { return }
         if let data = try? JSONEncoder().encode(presets) { UserDefaults.standard.set(data, forKey: Self.presetsKey) }
         if let data = try? JSONEncoder().encode(presetCameras) { UserDefaults.standard.set(data, forKey: Self.presetCamerasKey) }
+        if let data = try? JSONEncoder().encode(presetLayerCameras) { UserDefaults.standard.set(data, forKey: Self.presetLayerCamerasKey) }
     }
 
     private static func loadPresets() -> [String: VizSettings] {
@@ -1230,16 +1462,7 @@ final class SettingsStore {
         return decodeMerged(saved) ?? VizSettings()
     }
 
-    /// Merges saved values over defaults so new settings fields never break old saves or presets.
-    private static func decodeMerged(_ saved: [String: Any]) -> VizSettings? {
-        guard let defData = try? JSONEncoder().encode(VizSettings()),
-              var merged = (try? JSONSerialization.jsonObject(with: defData)) as? [String: Any] else { return nil }
-        merged.merge(saved) { _, new in new }
-        // Depth of field had only the Centre focus before the Depth one existed: looks saved with it keep it
-        if saved["dofAmount"] != nil && saved["dofFocusMode"] == nil { merged["dofFocusMode"] = DofFocusMode.centre.rawValue }
-        guard let data = try? JSONSerialization.data(withJSONObject: merged) else { return nil }
-        return try? JSONDecoder().decode(VizSettings.self, from: data)
-    }
+    private static func decodeMerged(_ saved: [String: Any]) -> VizSettings? { VizSettings.decodeMerged(saved) }
 }
 
 @Observable
@@ -1336,7 +1559,7 @@ extension VizSettings {
 @dynamicMemberLookup
 struct SettingsBindings {
     unowned let store: SettingsStore
-    subscript<T: Equatable>(dynamicMember kp: WritableKeyPath<VizSettings, T>) -> Binding<T> { store.binding(kp) }
+    subscript<T: Equatable>(dynamicMember kp: WritableKeyPath<VizSettings, T>) -> Binding<T> { store.binding(store.routed(kp)) }
 }
 
 extension SettingsStore {
@@ -1358,16 +1581,18 @@ private final class FirstRead { var on = true }
 struct SettingsFields {
     unowned let store: SettingsStore
 
+    // `store.v.<name>`: the settings tab being edited (its layer's look; shared settings from layer 1, see `routed`).
+    // `store.v[kp]` with an explicit key path is always layer 1's struct (node patch views use that).
     subscript<T: Equatable>(dynamicMember kp: WritableKeyPath<VizSettings, T>) -> T {
-        get { store.read(kp) }
-        nonmutating set { store.s[keyPath: kp] = newValue }
+        get { store.read(store.routed(kp)) }
+        nonmutating set { store.s[keyPath: store.routed(kp)] = newValue }
     }
     subscript<T>(dynamicMember kp: WritableKeyPath<VizSettings, T>) -> T {
-        get { store.read(kp) }
-        nonmutating set { store.s[keyPath: kp] = newValue }
+        get { store.read(store.routed(kp)) }
+        nonmutating set { store.s[keyPath: store.routed(kp)] = newValue }
     }
-    subscript<T: Equatable>(dynamicMember kp: KeyPath<VizSettings, T>) -> T { store.read(kp) }
-    subscript<T>(dynamicMember kp: KeyPath<VizSettings, T>) -> T { store.read(kp) }
+    subscript<T: Equatable>(dynamicMember kp: KeyPath<VizSettings, T>) -> T { store.read(store.routed(kp)) }
+    subscript<T>(dynamicMember kp: KeyPath<VizSettings, T>) -> T { store.read(store.routed(kp)) }
     subscript<T: Equatable>(_ kp: WritableKeyPath<VizSettings, T>) -> T {
         get { store.read(kp) }
         nonmutating set { store.s[keyPath: kp] = newValue }

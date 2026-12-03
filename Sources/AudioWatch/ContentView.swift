@@ -139,7 +139,7 @@ struct ContentView: View {
             }
             engine.start(app: app)
             pokeHUD()
-            if let cam = store.launchCamera { app.camera.set(cam, for: store.v.mode); store.launchCamera = nil }
+            if let cam = store.launchCamera { app.camera.set(cam, for: store.v[\.mode]); store.launchCamera = nil }
             if !introSeen && !Self.debugRun { app.startIntro() }
             // once after an update (a fresh install gets the intro instead)
             if Changelog.checkOnLaunch() && !app.showIntro { app.showChangelog = true }

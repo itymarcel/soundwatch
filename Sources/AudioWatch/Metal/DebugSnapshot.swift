@@ -111,6 +111,10 @@ extension DebugSnapshot {
         sidebarWindow = w
         // AUDIOWATCH_SIDEBAR_APPLY="<preset>": applies that preset after 1 s, while the panel is up (checks that every
         // control follows a change made elsewhere: compare with a snapshot of a run started with AUDIOWATCH_PRESET)
+        // AUDIOWATCH_LAYER_TAB=<n>: opens tab n (0 = layer 1) after 1 s (the panel then has to follow the switch)
+        if let t = ProcessInfo.processInfo.environment["AUDIOWATCH_LAYER_TAB"].flatMap({ Int($0) }) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { store.activeLayer = t }
+        }
         if let name = ProcessInfo.processInfo.environment["AUDIOWATCH_SIDEBAR_APPLY"] {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { _ = store.applyPreset(name); store.selectedPreset = name }
         }

@@ -1,3 +1,4 @@
+import Foundation
 import simd
 
 /// User view transform: orbit (yaw/pitch), pan (points) and zoom.
@@ -18,12 +19,14 @@ struct CameraState: Equatable, Codable {
     }
 }
 
-/// One camera per visualizer mode. Input sets a target; the rendered state eases toward it.
+/// One camera per visualizer mode and layer (layer 1 = `layer: nil`). Input sets a target; the rendered state eases
+/// toward it. Mouse input goes to `active`: the camera of the settings tab being edited (set by the renderer each frame).
 /// Mouse input and rendering both happen on the main thread.
 final class Camera {
-    private var target: [VizMode: CameraState] = [:]
-    private var shown: [VizMode: CameraState] = [:]
-    private(set) var mode: VizMode = .sphere
+    struct Key: Hashable { var layer: UUID?; var mode: VizMode }
+    private var target: [Key: CameraState] = [:]
+    private var shown: [Key: CameraState] = [:]
+    var active = Key(layer: nil, mode: .sphere)
 
     private static let pitchLimit: Float = 1.45
 
@@ -49,17 +52,17 @@ final class Camera {
     /// Re-centres the view (orbit and pan) but keeps the zoom.
     func centre() { edit { $0 = CameraState(zoom: $0.zoom) } }
 
-    /// The view `mode` is heading to (what a preset stores).
-    func state(for mode: VizMode) -> CameraState { target[mode] ?? CameraState() }
+    /// The view `mode` (of layer `layer`) is heading to (what a preset stores).
+    func state(for mode: VizMode, layer: UUID? = nil) -> CameraState { target[Key(layer: layer, mode: mode)] ?? CameraState() }
 
-    /// Glides `mode`'s view to `c` (applying a preset).
-    func set(_ c: CameraState, for mode: VizMode) { target[mode] = c }
+    /// Glides `mode`'s view (of layer `layer`) to `c` (applying a preset).
+    func set(_ c: CameraState, for mode: VizMode, layer: UUID? = nil) { target[Key(layer: layer, mode: mode)] = c }
 
-    /// Advances the eased state for `mode` and returns it.
-    func step(_ mode: VizMode, dt: Double) -> CameraState {
-        self.mode = mode
-        let t = target[mode] ?? CameraState()
-        var c = shown[mode] ?? t
+    /// Advances the eased state for `mode` (of layer `layer`) and returns it.
+    func step(_ mode: VizMode, layer: UUID? = nil, dt: Double) -> CameraState {
+        let key = Key(layer: layer, mode: mode)
+        let t = target[key] ?? CameraState()
+        var c = shown[key] ?? t
         let k = Float(1 - exp(-dt * 18))
         c.yaw += (t.yaw - c.yaw) * k
         c.pitch += (t.pitch - c.pitch) * k
@@ -67,13 +70,19 @@ final class Camera {
         c.zoom *= pow(t.zoom / c.zoom, k)
         if abs(t.yaw - c.yaw) < 1e-4, abs(t.pitch - c.pitch) < 1e-4, simd_length(t.pan - c.pan) < 0.01,
            abs(t.zoom / c.zoom - 1) < 1e-4 { c = t }
-        shown[mode] = c
+        shown[key] = c
         return c
     }
 
+    /// Forgets the cameras of layers that are gone.
+    func keepLayers(_ ids: Set<UUID>) {
+        target = target.filter { $0.key.layer.map(ids.contains) ?? true }
+        shown = shown.filter { $0.key.layer.map(ids.contains) ?? true }
+    }
+
     private func edit(_ f: (inout CameraState) -> Void) {
-        var t = target[mode] ?? CameraState()
+        var t = target[active] ?? CameraState()
         f(&t)
-        target[mode] = t
+        target[active] = t
     }
 }

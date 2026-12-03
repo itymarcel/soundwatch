@@ -859,6 +859,36 @@ build/soundwatch.app/Contents/MacOS/soundwatch
   Runtime applies them to `s.dcLayers` only in modes with layers. Inactive (other mode or layer gone, `LayerNodes.active`):
   card at 50 %, controls / input port / Duplicate locked, value "–"; it can still be moved or deleted. Removing a layer or loading
   a Layers preset calls `dropOrphanLayerNodes()` (its nodes and wires go). Checked in off-screen stills.
+- **Layers** (2026-12-03, step 1 of the agreed plan; design + later steps in memory `layer-tabs-design`): layer 1 = `VizSettings`
+  itself, layers 2…5 = `s.layers: [VizLayer]` (own look `s` + blend / opacity / x / y / rotate (°) / scale / hidden; tolerant
+  decode merges the look like saved settings). Overlays are **2D**: each renders its whole scene into its own targets, then
+  `layerStackFrag` (one full-screen pass, ≤ 4 overlay textures) blends them over layer 1 before DOF / bloom / composite.
+  Coverage = alpha for `Renderer.coverageKinds` (solid-surface modes), else max(r,g,b). Glow per layer: `layerGlowFrag` builds a
+  ¼-res bloom source weighted by each layer's glow. Shared settings = `VizSettings.globalFields` (audio analysis, nodes, DOF,
+  distortion, post, media, window, preset loop, always overwrite): `settings(for:)` copies them from layer 1 into each layer.
+  - Renderer: per-layer GPU state lives in `LayerGPUState` (scenes, rm pass + adaptive scale, splat, heavy GPU renderers,
+    FrameBuilder); the old stored properties forward to `L` (the layer being built / encoded). `encodeLayer` (nested in `draw`)
+    is the old per-frame scene encoding; DOF depth is layer 1's only. ~2 × 160 MB of targets per overlay at the user's window.
+  - Engine / camera: `VizEngine.visualizer(for:layer:)` / `context(for:…)` (own visualizer state + colour clock per layer id);
+    `Camera` keyed by (layer id?, mode); `camera.active` (set per frame from `store.activeLayer`) gets the canvas drag.
+  - UI (`LayerTabs.swift`): tabs under Presets (`store.activeLayer`, not saved; context menu Hide / Duplicate / Move / Delete),
+    "Blend & position" group on tabs 2+. **Panel routing:** `store.v.x` / `store.b.x` go through `store.routed(kp)` →
+    `\.[layerLook: i].x` on overlay tabs, except `VizSettings.unroutedKeys` (globals, node views); `store.v[kp]` with an explicit
+    key path is **not** routed (node editor, layer-1-only reads like the HUD camera: use `store.v[\.mode]` for layer 1's mode).
+    Groups below the "All layers" line are global (Camera = DOF only; GI moved into Mode; new Audio group). Node buttons are
+    hidden on overlay tabs for per-layer params (nodes drive layer 1 + globals only). The HUD mode bar / 1–8 keys change the
+    active tab's mode. Presets carry layers (part of VizSettings) + each overlay's camera (`AudioViz.presetLayerCameras.v1`).
+  - **Effects on layers below** (step 2, same day; `VizLayer.distort` / `distortSoft` / `mask` / `maskInvert` / `tint`, group
+    "Effects on layers below" in LayerTabs.swift; `isVisible` = drawn if opacity *or* any effect > 0). `stackEval` (Shaders.swift
+    end) walks the overlays top-down to find where each layer is read (each Distort moves the read point of everything below it),
+    then composites bottom-up applying mask (× coverage, or 1 − coverage) and tint (luminance × the layer's normalised colour)
+    to the accumulated picture before blending the layer itself; the glow source runs the same chain. Distort: per distorting
+    layer, once a frame, box4 → ¼ copy → box4 → 1/16 copy → `layerBendFrag` = slope field (rg16Float, ¼ size, layer frame;
+    8 taps on a ring of radius Softness, height = 1 − e^(−5·luma) so thin lines count) → the stack reads one texel. Measuring
+    the slope per pixel in the stack pass cost +8.5 ms at 3600×2250; the field costs +1.5–3 ms (with mask + tint).
+  - Debug: `AUDIOWATCH_SETTINGS='{"layers":[{"s":{"mode":"halo"},"blend":"add","scale":0.5}]}'`; `AUDIOWATCH_LAYER_TAB=<n>`
+    opens tab n 1 s into a sidebar snapshot. Single-layer frames A/B'd against the pre-layers build (identical within run noise).
+    Seen in stills and sidebar snapshots only: tab clicks, context menu, dragging an overlay's camera not tried live.
 - **Harness caution:** never `pkill -f MacOS/soundwatch` (it also kills the user's running app); kill the PID you started.
 - **Updater** (`Updater.swift`): on launch (3 s in, at most every 20 h; never in `AUDIOWATCH_*` runs) or *Check for Updates…*
   reads GitHub `releases/latest`, compares `tag_name` (minus `v`) with CFBundleShortVersionString, asks (Install / Later / Skip),

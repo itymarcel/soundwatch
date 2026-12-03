@@ -11,7 +11,7 @@ struct DreamcastLayersSection: View {
     @FocusState private var typing: Bool
 
     /// Where this mode keeps its stack.
-    private var kp: WritableKeyPath<VizSettings, [DCLayer]> { mode == .anime ? \.anLayers : \.dcLayers }
+    private var kp: WritableKeyPath<VizSettings, [DCLayer]> { store.routed(mode == .anime ? \.anLayers : \.dcLayers) }
     private var layers: [DCLayer] { store.v[kp] }
 
     var body: some View {

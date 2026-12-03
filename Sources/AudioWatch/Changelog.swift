@@ -29,6 +29,18 @@ enum Changelog {
     }
 
     static let releases: [Release] = [
+        Release(version: "1.51", date: "2026-12-03 16:00", items: [   // date: set at release
+            Item(kind: .new, area: "LAYERS", title: "Layers",
+                 text: "Stack up to five modes. The tabs under Presets switch between layers; + adds one. Each layer has its own mode, shape, response, colour and feedback settings."),
+            Item(kind: .new, area: "LAYERS", title: "Blend & position",
+                 text: "Layers 2–5 sit over the ones before them as flat pictures, with a blend (Normal, Add, Screen, Multiply, Overlay, Soft light, Difference, Lighten, Darken), opacity, position, rotation and size. Each has its own camera: drag the picture while its tab is open."),
+            Item(kind: .new, area: "LAYERS", title: "Effects on layers below",
+                 text: "A layer can bend the layers below it like glass (Distort, Softness), show them only where it is bright (Mask, Invert mask) or colour them (Tint). Independent of its own Opacity: at 0 it is only the effect."),
+            Item(kind: .improved, area: "SETTINGS", title: "Shared settings grouped",
+                 text: "Camera, the new Audio group (input, FFT size, low latency, A/V sync, lock to tempo), Media, Distortion, Post-processing and Window apply to all layers and sit below an \"All layers\" line. Global illumination moved from Camera to the Landscape mode's own settings."),
+            Item(kind: .improved, area: "PRESETS", title: "Presets keep layers",
+                 text: "A preset saves all layers, with each layer's camera view."),
+        ]),
         Release(version: "1.50", date: "2026-12-02 08:26", items: [
             Item(kind: .new, title: "What's New",
                  text: "Shows what changed after an update. Also in soundwatch ▸ What's New…"),

@@ -16,39 +16,80 @@ final class VizEngine {
     /// Smoothed frame rate, written by the renderer.
     var fps: Double = 0
 
-    private let visualizers: [VizMode: Visualizer] = [
-        .sphere: SphereViz(),
-        .oscilloscope: ScopeViz(),
-        .snippet: SnippetViz(),
-        .vectorscope: VectorViz(),
-        .halo: HaloViz(),
-        .spectrogram: SpectroViz(),
-        .cymatics: CymaticsViz(),
-        .flow: FlowViz(),
-        .attractor: AttractorViz(),
-        .harmonograph: HarmonographViz(),
-        .drumhead: DrumheadViz(),
-        .primitives: PrimitivesViz(),
-        .field: FieldViz(),
-        .mushrooms: MushroomsViz(),
-        .membrane: MembraneViz(),
-        .fan: FanViz(),
-        .glass: GlassViz(),
-        .diamond: DiamondViz(),
-        .orbs: OrbsViz(),
-        .imageParticles: ImageParticlesViz(),
-        .ferro: FerroViz(),
-        .metaballs: MetaballsViz(),
-        .infinity: InfinityViz(),
-        .forest: ForestViz(),
-        .dreamcast: DreamcastViz(),
-        .anime: AnimeViz(),
-    ]
+    /// Layer 1's visualizers, one per mode (each keeps its own state: particles, simulations, clocks).
+    private let visualizers: [VizMode: Visualizer] = Dictionary(uniqueKeysWithValues: VizMode.allCases.map { ($0, VizEngine.make($0)) })
+    /// The other layers' visualizers (made when a layer first shows a mode) and colour-cycling clocks, by layer id.
+    private var layerVisualizers: [UUID: [VizMode: Visualizer]] = [:]
+    private var layerPhase: [UUID: Float] = [:]
+
+    static func make(_ mode: VizMode) -> Visualizer {
+        switch mode {
+        case .sphere: SphereViz()
+        case .oscilloscope: ScopeViz()
+        case .snippet: SnippetViz()
+        case .vectorscope: VectorViz()
+        case .halo: HaloViz()
+        case .spectrogram: SpectroViz()
+        case .cymatics: CymaticsViz()
+        case .flow: FlowViz()
+        case .attractor: AttractorViz()
+        case .harmonograph: HarmonographViz()
+        case .drumhead: DrumheadViz()
+        case .primitives: PrimitivesViz()
+        case .field: FieldViz()
+        case .mushrooms: MushroomsViz()
+        case .membrane: MembraneViz()
+        case .fan: FanViz()
+        case .glass: GlassViz()
+        case .diamond: DiamondViz()
+        case .orbs: OrbsViz()
+        case .imageParticles: ImageParticlesViz()
+        case .ferro: FerroViz()
+        case .metaballs: MetaballsViz()
+        case .infinity: InfinityViz()
+        case .forest: ForestViz()
+        case .dreamcast: DreamcastViz()
+        case .anime: AnimeViz()
+        }
+    }
 
     var outputName: String { tap?.outputName ?? "" }
     var tapOK: Bool { tapError == nil }
 
     func visualizer(for mode: VizMode) -> Visualizer { visualizers[mode]! }
+
+    /// Layer `id`'s visualizer for `mode` (made on first use).
+    func visualizer(for mode: VizMode, layer id: UUID) -> Visualizer {
+        if let v = layerVisualizers[id]?[mode] { return v }
+        let v = VizEngine.make(mode)
+        layerVisualizers[id, default: [:]][mode] = v
+        return v
+    }
+
+    /// Frees the state of layers that are gone (and, for the others, of modes they no longer show).
+    func keepLayers(_ layers: [VizLayer]) {
+        let live = Dictionary(layers.map { ($0.id, $0.s.mode) }, uniquingKeysWith: { a, _ in a })
+        layerVisualizers = layerVisualizers.reduce(into: [:]) { r, e in
+            guard let mode = live[e.key] else { return }
+            r[e.key] = e.value.filter { $0.key == mode }
+        }
+        layerPhase = layerPhase.filter { live[$0.key] != nil }
+    }
+
+    /// Layer `layer`'s context for this frame: its own look over `root`'s shared settings (root = layer 1's settings
+    /// with the node patch applied), the same analysis.
+    func context(for layer: VizLayer, root: VizSettings, size: SIMD2<Float>, dt: Double, time: Double, frozen: Bool) -> RenderContext {
+        let s = root.settings(for: layer)
+        var ph = layerPhase[layer.id] ?? 0
+        ph += Float(dt * s.colorCycle * 0.15)
+        if ph > 2 { ph -= 2 }
+        layerPhase[layer.id] = ph
+        return RenderContext(
+            size: size, s: s, time: time, dt: dt, frozen: frozen, analyzer: analyzer,
+            palette: s.effectivePalette, phase: Float(s.hueShift) + ph,
+            ink: s.effectiveInk,
+            beat: analyzer.beatPulse * Float(s.beat))
+    }
 
     func start(app: AppState) {
         guard tap == nil, fileFeed == nil else { return }

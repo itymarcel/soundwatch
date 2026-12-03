@@ -10,6 +10,66 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let app: AppState
     private let engine: VizEngine
 
+    /// Layer 1's GPU state.
+    private let rootState = LayerGPUState()
+    /// The layer being encoded: every per-layer resource below forwards to it (`draw` switches it per layer).
+    private lazy var L: LayerGPUState = rootState
+    /// The overlays' GPU states, by layer id. States of removed layers are dropped.
+    private var layerStates: [UUID: LayerGPUState] = [:]
+    /// Several layers: their pictures combined (full size), and the glow's source (¼ size: each layer weighted by its Glow).
+    private var stackTex: MTLTexture?, glowSrc: MTLTexture?
+
+    // per-layer resources (see LayerGPUState)
+    private var fieldSegBufs: [MTLBuffer?] { get { L.fieldSegBufs } set { L.fieldSegBufs = newValue } }
+    private var spikeBuf: MTLBuffer? { get { L.spikeBuf } set { L.spikeBuf = newValue } }
+    private var infPreTex: MTLTexture? { get { L.infPreTex } set { L.infPreTex = newValue } }
+    private var volTex: [MTLTexture?] { get { L.volTex } set { L.volTex = newValue } }
+    private var ferroGPU: FerroGPU? { get { L.ferroGPU } set { L.ferroGPU = newValue } }
+    private var forestGPU: ForestGPU? { get { L.forestGPU } set { L.forestGPU = newValue } }
+    private var cityGPU: CityGPU? { get { L.cityGPU } set { L.cityGPU = newValue } }
+    private var dreamcastGPU: DreamcastGPU? { get { L.dreamcastGPU } set { L.dreamcastGPU = newValue } }
+    private var animeGPU: AnimeGPU? { get { L.animeGPU } set { L.animeGPU = newValue } }
+    private var shaderBufs: [MTLBuffer?] { get { L.shaderBufs } set { L.shaderBufs = newValue } }
+    private var rmTex: MTLTexture? { get { L.rmTex } set { L.rmTex = newValue } }
+    private var rmScale: Float { get { L.rmScale } set { L.rmScale = newValue } }
+    private var rmKind: ShaderModeKind? { get { L.rmKind } set { L.rmKind = newValue } }
+    private var rmVariant: Float { get { L.rmVariant } set { L.rmVariant = newValue } }
+    private var rmFast: Bool { get { L.rmFast } set { L.rmFast = newValue } }
+    private var rmHold: Int { get { L.rmHold } set { L.rmHold = newValue } }
+    private var rmCalm: Int { get { L.rmCalm } set { L.rmCalm = newValue } }
+    private var rmCeil: Float { get { L.rmCeil } set { L.rmCeil = newValue } }
+    private var rmCeilAge: Int { get { L.rmCeilAge } set { L.rmCeilAge = newValue } }
+    private var gpuEMA: Double { get { L.gpuEMA } set { L.gpuEMA = newValue } }
+    private var restMsShared: Double { get { L.restMsShared } set { L.restMsShared = newValue } }
+    private var restEMA: Double { get { L.restEMA } set { L.restEMA = newValue } }
+    private var gpuMsShared: Double { get { L.gpuMsShared } set { L.gpuMsShared = newValue } }
+    private var rmStartShared: Double { get { L.rmStartShared } set { L.rmStartShared = newValue } }
+    private var triOverBufs: [MTLBuffer?] { get { L.triOverBufs } set { L.triOverBufs = newValue } }
+    private var triAddBufs: [MTLBuffer?] { get { L.triAddBufs } set { L.triAddBufs = newValue } }
+    private var partBuf: MTLBuffer? { get { L.partBuf } set { L.partBuf = newValue } }
+    private var partCount: Int { get { L.partCount } set { L.partCount = newValue } }
+    private var partKind: ParticleKind? { get { L.partKind } set { L.partKind = newValue } }
+    private var histBuf: MTLBuffer? { get { L.histBuf } set { L.histBuf = newValue } }
+    private var histBands: Int { get { L.histBands } set { L.histBands = newValue } }
+    private var histHead: Int { get { L.histHead } set { L.histHead = newValue } }
+    private var histAcc: Double { get { L.histAcc } set { L.histAcc = newValue } }
+    private var unitLayout: SphereLayout? { get { L.unitLayout } set { L.unitLayout = newValue } }
+    private var scenes: [MTLTexture] { get { L.scenes } set { L.scenes = newValue } }
+    private var sceneIndex: Int { get { L.sceneIndex } set { L.sceneIndex = newValue } }
+    private var addBufs: [MTLBuffer?] { get { L.addBufs } set { L.addBufs = newValue } }
+    private var splatBufs: [MTLBuffer?] { get { L.splatBufs } set { L.splatBufs = newValue } }
+    private var splatTex: MTLTexture? { get { L.splatTex } set { L.splatTex = newValue } }
+    private var lineBufs: [MTLBuffer?] { get { L.lineBufs } set { L.lineBufs = newValue } }
+    private var unitBuf: MTLBuffer? { get { L.unitBuf } set { L.unitBuf = newValue } }
+    private var unitCount: Int { get { L.unitCount } set { L.unitCount = newValue } }
+    private var valsBuf: MTLBuffer? { get { L.valsBuf } set { L.valsBuf = newValue } }
+    private var valsCount: Int { get { L.valsCount } set { L.valsCount = newValue } }
+    private var spectroTex: MTLTexture? { get { L.spectroTex } set { L.spectroTex = newValue } }
+    private var spectroHead: Int { get { L.spectroHead } set { L.spectroHead = newValue } }
+    private var paletteTex: MTLTexture? { get { L.paletteTex } set { L.paletteTex = newValue } }
+    private var paletteKey: String? { get { L.paletteKey } set { L.paletteKey = newValue } }
+    private var builder: FrameBuilder { L.builder }
+
     private var segAddPipe: MTLRenderPipelineState!
     private var segMaxPipe: MTLRenderPipelineState!
     private var spherePipe: MTLRenderPipelineState!
@@ -33,9 +93,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var spherePrepKernel: MTLComputePipelineState!
     private var fieldKernel: MTLComputePipelineState!
     /// Field (Points style): the dots the GPU made this frame (per slot, like the uploaded splat lists)
-    private var fieldSegBufs: [MTLBuffer?] = .init(repeating: nil, count: Renderer.inFlight)
     /// Spikes: every sphere point computed once per frame (SpikeP, 32 bytes each)
-    private var spikeBuf: MTLBuffer?
     private var triOverPipe: MTLRenderPipelineState!
     private var triAddPipe: MTLRenderPipelineState!
     private var membranePipe: MTLRenderPipelineState!
@@ -49,16 +107,9 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// made on first use. The pre-pass (how far each block of pixels can skip) only depends on structure + speakers.
     private var infinityPipes: [Int: MTLRenderPipelineState] = [:]
     private var lib: MTLLibrary!
-    private var infPreTex: MTLTexture?
-    private var volTex: [MTLTexture?] = .init(repeating: nil, count: Renderer.inFlight)
     /// Real Metaballs' particle fluid (made on first use).
-    private var ferroGPU: FerroGPU?
     /// The Forest's renderer (made on first use).
-    private var forestGPU: ForestGPU?
     /// The Landscape's City scene renderer (made on first use).
-    private var cityGPU: CityGPU?
-    private var dreamcastGPU: DreamcastGPU?
-    private var animeGPU: AnimeGPU?
     /// Scene-pass pipelines without the depth attachment (see `pipe(…)`), keyed by the pipeline with it.
     private var noDepth: [ObjectIdentifier: MTLRenderPipelineState] = [:]
     /// This frame's passes carry the depth target (Depth focus on).
@@ -82,6 +133,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// Full-size field for Rain on glass: its drops can be a few pixels small, too fine for the ¼-size field.
     private var distTexHi: MTLTexture?
     private var bloomDownPipe: MTLRenderPipelineState!
+    /// Layers: the overlays put over layer 1 (`layerStackFrag`), and the glow's source from all of them (`layerGlowFrag`).
+    private var stackPipe: MTLRenderPipelineState!, glowStackPipe: MTLRenderPipelineState!, bendPipe: MTLRenderPipelineState!
     /// Depth of field (Camera group): half-size mipmapped copy → bokeh gather (half size) → blend over the sharp scene.
     private var dofDownPipe: MTLRenderPipelineState!, dofGatherPipe: MTLRenderPipelineState!, dofCombinePipe: MTLRenderPipelineState!
     private var dofSrc: MTLTexture?, dofBlur: MTLTexture?, dofBlurQ: MTLTexture?, dofOut: MTLTexture?
@@ -102,32 +155,18 @@ final class Renderer: NSObject, MTKViewDelegate {
     private static let dofSplit = SIMD2<Float>(22, 36)
     private var bloomUpPipe: MTLRenderPipelineState!
     private var bloomTopPipe: MTLRenderPipelineState!
-    private var shaderBufs: [MTLBuffer?] = .init(repeating: nil, count: Renderer.inFlight)
     /// Quarter-res blur chains for soft focus / edge fringe and the vertical streak.
     private var softA: MTLTexture?, softB: MTLTexture?, streakA: MTLTexture?, streakB: MTLTexture?
     /// Off-screen target for the raymarched modes (Glass Stack, Diamond, Orbs), `rmScale` × the drawable size.
     /// The scale adapts to the measured GPU time: full resolution when the scene is cheap (small objects), lower
     /// when it's heavy (zoomed in, many orbs, lots of blur), so the frame rate holds either way.
-    private var rmTex: MTLTexture?
-    private var rmScale: Float = 0.5
     /// Post-processing Distort: its own clock (runs faster with the bass) and a smoothed beat push.
     private var distortPhase: Double = 0, distortPush: Float = 0
-    private var rmKind: ShaderModeKind?
     /// Infinity's surface (solid / reflective / glass): each costs differently, so the adaptive scale starts over when it changes.
-    private var rmVariant: Float = -1
-    private var rmFast = true      // aiming for the display's full 120 Hz (else 60)
-    private var rmHold = 0         // frames to wait before the next change
-    private var rmCalm = 0         // frames in a row with room to raise the scale
-    private var rmCeil: Float = 1  // a scale that recently proved too expensive
-    private var rmCeilAge = 0
-    private var gpuEMA: Double = 0
     /// GPU time of the rest of the frame after the off-screen pass (scene, depth of field, bloom, composite): the
     /// adaptive scale's budget is the display's frame time minus this.
-    private var restMsShared: Double = 0
-    private var restEMA: Double = 0
-    private final class TimeBox { var t: Double = 0 }
+    final class TimeBox { var t: Double = 0 }
     private let gpuLock = NSLock()
-    private var gpuMsShared: Double = 0
     /// The off-screen (ray-marched) pass waits on the GPU until the previous frame's main command buffer is done:
     /// otherwise, with two frames in flight, that frame's scene / depth of field / bloom / composite ran alongside it and
     /// its measured time (what the adaptive scale follows) grew with them: depth of field made Infinity's pass look
@@ -136,7 +175,6 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// (Shared, so a failed frame can still release the wait from the CPU.)
     private lazy var frameEvent: MTLSharedEvent? = ProcessInfo.processInfo.environment["AUDIOWATCH_NOSERIAL"] == nil ? device.makeSharedEvent() : nil
     private var frameSerial: UInt64 = 0
-    private var rmStartShared: Double = 0
 
     // UI interaction throttle: while the settings / node editor / other panels are being used (clicks, drags, scrolling,
     // typing outside the canvas), heavy scenes render the whole frame at ⅓ resolution (the drawable shrinks, the layer
@@ -178,51 +216,28 @@ final class Renderer: NSObject, MTKViewDelegate {
         let t = CACurrentMediaTime() - launchTime
         return t >= a && t < b
     }
-    private var triOverBufs: [MTLBuffer?] = .init(repeating: nil, count: Renderer.inFlight)
-    private var triAddBufs: [MTLBuffer?] = .init(repeating: nil, count: Renderer.inFlight)
-    private var partBuf: MTLBuffer?
-    private var partCount = 0
-    private var partKind: ParticleKind?
-    private var histBuf: MTLBuffer?
-    private var histBands = 0
     private let histCols = 360
-    private var histHead = 0
-    private var histAcc: Double = 0
-    private var unitLayout: SphereLayout?
 
     private let sceneFormat: MTLPixelFormat = .rgba16Float
-    private var scenes: [MTLTexture] = []
     /// bloomA = the scene at ¼ size (also the source of the soft-focus and streak blurs), bloomB = the finished glow,
     /// bloomMips = the pyramid's smaller levels (⅛, 1/16, …).
     private var bloomA: MTLTexture?
     private var bloomB: MTLTexture?
     private var bloomMips: [MTLTexture] = []
-    private var sceneIndex = 0
 
     /// Frames the CPU may prepare ahead of the GPU. Each one queued is a frame of delay between sound and picture
     /// whenever the GPU is the bottleneck, so keep it at the minimum that still lets CPU and GPU overlap.
-    private static let inFlight = 2
+    static let inFlight = 2
     // (profiling runs keep one frame in flight, so passes of two frames don't overlap and inflate each other's times)
     private let semaphore = DispatchSemaphore(value: GPUProfiler.frameOn ? 1 : Renderer.inFlight)
     private var frameSlot = 0
-    private var addBufs: [MTLBuffer?] = .init(repeating: nil, count: Renderer.inFlight)
-    private var splatBufs: [MTLBuffer?] = .init(repeating: nil, count: Renderer.inFlight)
     /// Big dots drawn at ½ or ¼ size (`FrameBuilder.splat`); made on first use.
-    private var splatTex: MTLTexture?
-    private var lineBufs: [MTLBuffer?] = .init(repeating: nil, count: Renderer.inFlight)
     private var pyrBufs: [MTLBuffer] = []
     private let pyrCapacity = 65_536 + 64
 
-    private var unitBuf: MTLBuffer?
-    private var unitCount = 0
-    private var valsBuf: MTLBuffer?
-    private var valsCount = 0
 
-    private var spectroTex: MTLTexture?
     private let spectroRows = 512
-    private var spectroHead = 0
 
-    private var paletteTex: MTLTexture?
     private lazy var media = MediaLayer(device: device)
     private var mediaBlurA: MTLTexture?, mediaBlurB: MTLTexture?
     private lazy var envMaps = EnvMaps(device: device, queue: queue)
@@ -230,10 +245,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 1, height: 1, mipmapped: false)
         return device.makeTexture(descriptor: d)
     }()
-    private var paletteKey: String?
 
 
-    private let builder = FrameBuilder()
     private var lastTime: Double?
     private var startTime: Double?
     private var frame = 0
@@ -388,6 +401,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         box4Pipe = try pipe("fsVert", "box4Frag", sceneFormat, .none)
         distortPipe = try pipe("fsVert", "distortFrag", .rgba16Float, .none)
         bloomDownPipe = try pipe("fsVert", "bloomDownFrag", sceneFormat, .none)
+        stackPipe = try pipe("fsVert", "layerStackFrag", sceneFormat, .none)
+        glowStackPipe = try pipe("fsVert", "layerGlowFrag", sceneFormat, .none)
+        bendPipe = try pipe("fsVert", "layerBendFrag", .rg16Float, .none)
         bloomUpPipe = try pipe("fsVert", "bloomUpFrag", sceneFormat, .add)
         bloomTopPipe = try pipe("fsVert", "bloomTopFrag", sceneFormat, .none)
         dofDownPipe = try pipe("fsVert", "dofDownFrag", sceneFormat, .none)
@@ -499,18 +515,21 @@ final class Renderer: NSObject, MTKViewDelegate {
         if view.drawableSize != want { view.drawableSize = want }   // → drawableSizeWillChange → makeTargets
     }
 
+    /// The size the shared targets (bloom, soft focus, streak, distortion field) were made for = the drawable's.
+    private var targetSize = SIMD2<Int>(0, 0)
+
+    /// Shared targets for the drawable's size, and the current layer's scene targets (`makeSceneTargets`).
     private func makeTargets(_ size: CGSize) {
         let w = max(1, Int(size.width)), h = max(1, Int(size.height))
-        if let t = scenes.first, t.width == w, t.height == h { return }
-        // the last finished frame (it's next frame's `prev`): scaled into the new targets so trails carry on
-        let carry = scenes.count == 2 ? scenes[1 - sceneIndex] : nil
+        makeSceneTargets(w, h)
+        if targetSize == SIMD2(w, h) { return }
+        targetSize = SIMD2(w, h)
         func tex(_ w: Int, _ h: Int) -> MTLTexture {
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: sceneFormat, width: w, height: h, mipmapped: false)
             d.usage = [.renderTarget, .shaderRead]
             d.storageMode = .private
             return device.makeTexture(descriptor: d)!
         }
-        scenes = [tex(w, h), tex(w, h)]
         bloomA = tex(max(1, w / 4), max(1, h / 4))
         bloomB = tex(max(1, w / 4), max(1, h / 4))
         softA = tex(max(1, w / 4), max(1, h / 4))
@@ -523,9 +542,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         distTex = device.makeTexture(descriptor: dd)
         dd.width = w; dd.height = h
         distTexHi = device.makeTexture(descriptor: dd)
-        rmTex = nil
         msaaTex = nil
-        splatTex = nil
+        stackTex = nil; glowSrc = nil
         dofSrc = nil; dofBlur = nil; dofBlurQ = nil; dofOut = nil
         bloomMips = []
         var mw = max(1, w / 4), mh = max(1, h / 4)
@@ -534,7 +552,35 @@ final class Renderer: NSObject, MTKViewDelegate {
             bloomMips.append(tex(mw, mh))
         }
         // Fresh GPU memory is garbage (often NaN in half floats): clear every target once so nothing stale leaks into
-        // trails, bloom or the composite before it's first written.
+        // bloom or the composite before it's first written.
+        if let cmd = queue.makeCommandBuffer() {
+            for t in bloomMips + [bloomA!, bloomB!, softA!, softB!, streakA!, streakB!] {
+                let rp = MTLRenderPassDescriptor()
+                rp.colorAttachments[0].texture = t
+                rp.colorAttachments[0].loadAction = .clear
+                rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
+                rp.colorAttachments[0].storeAction = .store
+                cmd.makeRenderCommandEncoder(descriptor: rp)?.endEncoding()
+            }
+            cmd.commit()
+        }
+    }
+
+    /// The current layer's (`L`) two scene targets at this size; the last frame is scaled into them so trails carry on.
+    private func makeSceneTargets(_ w: Int, _ h: Int) {
+        if let t = scenes.first, t.width == w, t.height == h { return }
+        // the last finished frame (it's next frame's `prev`): scaled into the new targets so trails carry on
+        let carry = scenes.count == 2 ? scenes[1 - sceneIndex] : nil
+        func tex(_ w: Int, _ h: Int) -> MTLTexture {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: sceneFormat, width: w, height: h, mipmapped: false)
+            d.usage = [.renderTarget, .shaderRead]
+            d.storageMode = .private
+            return device.makeTexture(descriptor: d)!
+        }
+        scenes = [tex(w, h), tex(w, h)]
+        rmTex = nil
+        splatTex = nil
+        // Fresh GPU memory is garbage (often NaN in half floats): clear the targets once so nothing stale leaks into trails.
         if let cmd = queue.makeCommandBuffer() {
             if let carry, let copyScenePipe {
                 for t in scenes {
@@ -550,7 +596,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     enc.endEncoding()
                 }
             }
-            for t in (carry != nil && copyScenePipe != nil ? [] : scenes) + bloomMips + [bloomA!, bloomB!, softA!, softB!, streakA!, streakB!] {
+            for t in (carry != nil && copyScenePipe != nil ? [] : scenes) {
                 let rp = MTLRenderPassDescriptor()
                 rp.colorAttachments[0].texture = t
                 rp.colorAttachments[0].loadAction = .clear
@@ -896,7 +942,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         applyUIResolution(view, low: interacting)
         guard view.drawableSize.width > 0, view.drawableSize.height > 0 else { semaphore.signal(); return }
         // Keep targets exactly the drawable size (the size-change callback can lag behind the first frames).
-        if scenes.isEmpty || scenes[0].width != Int(view.drawableSize.width) || scenes[0].height != Int(view.drawableSize.height) {
+        L = rootState
+        if scenes.isEmpty || scenes[0].width != Int(view.drawableSize.width) || scenes[0].height != Int(view.drawableSize.height)
+            || targetSize != SIMD2(Int(view.drawableSize.width), Int(view.drawableSize.height)) {
             makeTargets(view.drawableSize)
         }
         lastDrawStart = tick
@@ -911,7 +959,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard let drawable = view.currentDrawable else { semaphore.signal(); return }
         // Right after a size change (the UI's reduced resolution in / out) the view can still hand out a drawable of the
         // old size for one frame: drawn into, the picture would sit in a corner. Skip that frame.
-        if drawable.texture.width != scenes[0].width || drawable.texture.height != scenes[0].height { semaphore.signal(); return }
+        if drawable.texture.width != targetSize.x || drawable.texture.height != targetSize.y { semaphore.signal(); return }
         let drawStart = CACurrentMediaTime()   // (PERF: the draw's main-thread time and the latency are measured from here)
 
         let frozen = app.frozen
@@ -931,7 +979,6 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         // CPU: analysis + primitive building
         let cpu0 = CACurrentMediaTime()
-        builder.reset()
         if !frozen {   // auto-loop through presets: may switch the look on this frame's beat
             let step = store.presetLoopStep(beatCount: engine.analyzer.beatCount)
             if step.switched, let cam = step.camera { app.camera.set(cam, for: store.s.mode) }
@@ -944,148 +991,43 @@ final class Renderer: NSObject, MTKViewDelegate {
         cam.pitch = min(1.5, max(-1.5, cam.pitch + engine.nodes.camPitch))
         cam.zoom *= engine.nodes.camZoom
         rc.camera = cam
+        L = rootState
+        builder.reset()
         engine.visualizer(for: s.mode).build(builder, rc)
         ensurePalette(s)
+        var layerJobs: [LayerJob] = [LayerJob(st: rootState, rc: rc, cam: cam, layer: nil)]
+        // Layers 2…: each its own look over layer 1's shared settings (node patch applied), own visualizers and camera
+        let overlays = s.layers
+        engine.keepLayers(overlays)
+        app.camera.keepLayers(Set(overlays.map(\.id)))
+        if layerStates.count > 0 { layerStates = layerStates.filter { e in overlays.contains { $0.id == e.key } } }
+        for layer in overlays where layer.isVisible {
+            let st = layerStates[layer.id] ?? LayerGPUState()
+            layerStates[layer.id] = st
+            var rcL = engine.context(for: layer, root: s, size: sizePt, dt: dt, time: elapsed, frozen: frozen)
+            let camL = app.camera.step(rcL.s.mode, layer: layer.id, dt: dt)
+            rcL.camera = camL
+            L = st
+            builder.reset()
+            engine.visualizer(for: rcL.s.mode, layer: layer.id).build(builder, rcL)
+            ensurePalette(rcL.s)
+            layerJobs.append(LayerJob(st: st, rc: rcL, cam: camL, layer: layer))
+        }
+        L = rootState
+        // mouse input steers the camera of the settings tab being edited
+        let tab = store.activeLayer
+        app.camera.active = tab >= 1 && tab <= overlays.count ? Camera.Key(layer: overlays[tab - 1].id, mode: overlays[tab - 1].s.mode)
+                                                              : Camera.Key(layer: nil, mode: s.mode)
         let cpuMs = (CACurrentMediaTime() - cpu0) * 1000
 
         guard let cmd = queue.makeCommandBuffer(), scenes.count == 2,
-              let bloomA, let bloomB, let paletteTex, let softA, let softB, let streakA, let streakB
+              let bloomA, let bloomB, let softA, let softB, let streakA, let streakB
         else { semaphore.signal(); return }
         let sem = semaphore, lock = gpuLock
-        let rmEnd = TimeBox()   // this frame's off-screen pass: when it ended on the GPU
         let drawEnd = TimeBox()   // (PERF) when the main thread was done with this frame
-        let rmKindNow = builder.shaderMode.flatMap { [.glass, .diamond, .orbs, .ferro, .metaballs, .infinity, .forest, .city, .dreamcast, .anime].contains($0.kind) ? $0.kind : nil }
-        let variant = rmKindNow == .infinity ? (builder.shaderMode?.u.p1.y ?? 0) : 0   // Infinity's surface: each costs differently
-        if variant != rmVariant { rmVariant = variant; rmKind = nil }
-        if let rmKindNow {
-            // while interacting, the adaptive scale is frozen (its timings would be the reduced-resolution ones)
-            if !interacting { updateRaymarchScale(rmKindNow, maxFPS: view.window?.screen?.maximumFramesPerSecond ?? 60,
-                                                  maxScale: s.antialias ? 1.5 : 1) }
-        } else { rmKind = nil }
-        // While interacting px itself is ⅓: the raymarched pass keeps the absolute resolution it had under the old
-        // throttle (half its scale of the full size), since at ⅓ × scale Infinity's cone hits turned the empty gap into haze.
-        let rmScaleNow = interacting && rmKindNow != .dreamcast && rmKindNow != .anime ? min(1.5, max(0.15, rmScale * 0.5) * Float(Renderer.uiResDiv)) : rmScale
-        let perfScale = rmKindNow == nil ? -1 : rmScaleNow
-        cmd.addCompletedHandler { [weak self] cb in
-            if let e = cb.error { NSLog("soundwatch: GPU frame failed: \(e)") }
-            // gpu = the whole frame; rm = the off-screen raymarch pass, which runs in its own command buffer just
-            // before this one (so the frame is timed from that pass's start)
-            lock.lock(); let rm = self?.gpuMsShared ?? 0, rmStart = self?.rmStartShared ?? 0; lock.unlock()
-            let start = perfScale < 0 || rmStart <= 0 ? cb.gpuStartTime : min(cb.gpuStartTime, rmStart)
-            let frameMs = (cb.gpuEndTime - start) * 1000
-            if frameMs > 0, frameMs < 1000 {
-                lock.lock()
-                if interacting { self?.uiGpuShared = frameMs } else { self?.frameGpuShared = frameMs }
-                lock.unlock()
-            }
-            lock.lock()
-            if !interacting, perfScale >= 0, rmEnd.t > 0, cb.gpuEndTime >= rmEnd.t { self?.restMsShared = (cb.gpuEndTime - rmEnd.t) * 1000 }
-            lock.unlock()
-            if Renderer.perf {
-                print(String(format: "PERF cpu=%.2f draw=%.2f gpu=%.2f rm=%.2f scale=%.2f fluid=%.2f t=%.4f%@", cpuMs, (drawEnd.t - drawStart) * 1000, frameMs,
-                             perfScale < 0 ? 0 : rm, abs(perfScale), self?.ferroGPU?.gpuMs ?? 0, cb.gpuEndTime,
-                             (interacting ? " ui" : "") as NSString))
-            }
-            sem.signal()
-        }
-
-        var U = GPUUniforms(viewPx: px, pxScale: scale, time: Float(elapsed))
-        U.center = sizePt / 2
-        U.pan = cam.pan
-        U.zoom = cam.zoom
-        U.persp = 2.5 * min(sizePt.x, sizePt.y)
-        if !s.isVolumetric {
-            // 2D modes: tilt the whole scene plane; the sphere applies the orbit to its own geometry instead.
-            let r = cam.rotation.transpose
-            U.cam0 = SIMD4(r[0], 0); U.cam1 = SIMD4(r[1], 0); U.cam2 = SIMD4(r[2], 0)
-        }
         let slot = frameSlot
         frameSlot = (frameSlot + 1) % Renderer.inFlight
-
-        // GPU spectrum bands (sphere points / flow particles)
-        if let sp = builder.sphere { ensureSphere(sp.n, sp.layout, bandCount: sp.bandCount) }
-        if let pd = builder.particles {
-            ensureParticles(pd.count, pd.kind)
-            if pd.bandCount > 0 { ensureVals(pd.bandCount) }
-        }
-        let gpuBands = builder.sphere?.bandCount ?? (builder.particles.map { $0.bandCount } ?? 0)
         prof?.begin()
-        let cpd = MTLComputePassDescriptor()
-        prof?.compute(cpd, "compute")
-        if let ce = cmd.makeComputeCommandEncoder(descriptor: cpd) {
-            if gpuBands > 0 {
-                let pyr = pyrBufs[slot].contents().bindMemory(to: Float.self, capacity: pyrCapacity)
-                var offs = [UInt32](repeating: 0, count: 16)
-                let levels = engine.analyzer.buildPyramid(into: pyr, capacity: pyrCapacity, offsets: &offs)
-                let half = engine.analyzer.fftSize / 2
-                let fMin = Float(max(10, s.minFreq))
-                let fMax = max(fMin * 1.5, Float(min(s.maxFreq, engine.analyzer.sampleRate / 2 - 1)))
-                let env = Envelope.coeffs(smoothing: s.smoothing, dt: dt)
-                var B = BandUniforms(fMin: fMin, ratio: fMax / fMin, binHz: Float(engine.analyzer.sampleRate) / Float(engine.analyzer.fftSize),
-                                     floorDB: Float(s.floorDB), gain: Float(s.gain), tilt: Float(s.tilt),
-                                     release: env.fall, attack: env.rise,
-                                     count: UInt32(gpuBands), halfBins: UInt32(half), levels: UInt32(levels), frozen: frozen ? 1 : 0)
-                ce.setComputePipelineState(bandKernel)
-                ce.setBuffer(valsBuf, offset: 0, index: 0)
-                ce.setBuffer(pyrBufs[slot], offset: 0, index: 1)
-                ce.setBytes(offs, length: offs.count * 4, index: 2)
-                ce.setBytes(&B, length: MemoryLayout<BandUniforms>.stride, index: 3)
-                ce.dispatchThreads(MTLSize(width: gpuBands, height: 1, depth: 1),
-                                   threadsPerThreadgroup: MTLSize(width: min(bandKernel.maxTotalThreadsPerThreadgroup, 256), height: 1, depth: 1))
-            }
-            // Time globe / ripples: append the new spectrum as a history column ~40×/s
-            if let sp = builder.sphere, sp.layout.usesHistory, let histBuf, !frozen {
-                histAcc += dt * 40
-                let pushes = min(Int(histAcc), 4)
-                histAcc -= Double(Int(histAcc))
-                for _ in 0..<pushes {
-                    histHead = (histHead + 1) % histCols
-                    var P = SIMD2<UInt32>(UInt32(histBands), UInt32(histHead * histBands))
-                    ce.setComputePipelineState(pushKernel)
-                    ce.setBuffer(histBuf, offset: 0, index: 0)
-                    ce.setBuffer(valsBuf, offset: 0, index: 1)
-                    ce.setBytes(&P, length: 8, index: 2)
-                    ce.dispatchThreads(MTLSize(width: histBands, height: 1, depth: 1),
-                                       threadsPerThreadgroup: MTLSize(width: min(256, pushKernel.maxTotalThreadsPerThreadgroup), height: 1, depth: 1))
-                }
-            }
-            // Sphere spikes: each point once (after the history push, which it reads)
-            if let sp = builder.sphere, sp.spikes, let unitBuf, let valsBuf {
-                if (spikeBuf?.length ?? 0) < sp.n * 32 { spikeBuf = device.makeBuffer(length: sp.n * 32, options: .storageModePrivate) }
-                if let spikeBuf {
-                    var u = sp.u
-                    u.mode = 1; u.histCols = UInt32(histCols); u.head = UInt32(histHead)
-                    ce.setComputePipelineState(spherePrepKernel)
-                    ce.setBuffer(unitBuf, offset: 0, index: 0)
-                    ce.setBuffer(valsBuf, offset: 0, index: 1)
-                    ce.setBytes(&u, length: MemoryLayout<SphereUniforms>.stride, index: 2)
-                    ce.setBuffer(histBuf ?? valsBuf, offset: 0, index: 4)
-                    ce.setBuffer(spikeBuf, offset: 0, index: 5)
-                    ce.setTexture(paletteTex, index: 0)
-                    ce.dispatchThreads(MTLSize(width: sp.n, height: 1, depth: 1),
-                                       threadsPerThreadgroup: MTLSize(width: min(256, spherePrepKernel.maxTotalThreadsPerThreadgroup), height: 1, depth: 1))
-                }
-            } else if spikeBuf != nil { spikeBuf = nil }
-            // Field (Points style): step the particles and make their dots
-            if let fd = builder.field, fd.u.count > 0 { encodeField(ce, fd, slot: slot) }
-            // Particle simulation step
-            if let pd = builder.particles, let partBuf, !frozen {
-                var sim = pd.sim
-                let kernel = pd.kind == .cymatics ? cymaticsKernel! : flowKernel!
-                ce.setComputePipelineState(kernel)
-                ce.setBuffer(partBuf, offset: 0, index: 0)
-                if pd.kind == .cymatics {
-                    ce.setBytes(&sim, length: MemoryLayout<SimUniforms>.stride, index: 1)
-                } else {
-                    ce.setBuffer(valsBuf, offset: 0, index: 1)
-                    ce.setBytes(&sim, length: MemoryLayout<SimUniforms>.stride, index: 2)
-                }
-                ce.dispatchThreads(MTLSize(width: pd.count, height: 1, depth: 1),
-                                   threadsPerThreadgroup: MTLSize(width: min(kernel.maxTotalThreadsPerThreadgroup, 256), height: 1, depth: 1))
-            }
-            ce.endEncoding()
-        }
-        if let sd = builder.spectro { writeSpectroRows(sd) }
 
         func blur(_ src: MTLTexture, _ dst: MTLTexture, _ dir: SIMD2<Float>) {
             let p = MTLRenderPassDescriptor()
@@ -1189,347 +1131,516 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         // Depth of field with the Depth focus: the scene pass (and the off-screen / splat passes feeding it) keep a depth target
         let depthDOF = s.dofAmount > 0.001 && s.dofFocusMode == .depth
-        depthOn = depthDOF
-        var rmDepth: MTLTexture?
 
-        // Glass Stack, Orbs and Diamond are raytraced off-screen at an adaptive resolution, then added into the scene
-        var offscreen: MTLTexture?
-        if let sm = builder.shaderMode, rmKindNow != nil {
-            let w = max(16, Int((px.x * rmScaleNow).rounded())), h = max(16, Int((px.y * rmScaleNow).rounded()))
-            if rmTex?.width != w || rmTex?.height != h {
-                let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: sceneFormat, width: w, height: h, mipmapped: false)
-                d.usage = [.renderTarget, .shaderRead]
-                d.storageMode = .private
-                rmTex = device.makeTexture(descriptor: d)
+        /// Encodes one layer's picture (its compute work, off-screen pass and scene pass with trails) into its own targets.
+        func encodeLayer(_ job: LayerJob, isRoot: Bool) -> LayerOut? {
+            L = job.st
+            makeSceneTargets(targetSize.x, targetSize.y)
+            guard scenes.count == 2, let paletteTex else { return nil }
+            let rc = job.rc, s = rc.s, cam = job.cam
+            let rmEnd = TimeBox()   // this frame's off-screen pass: when it ended on the GPU
+            let rmKindNow = builder.shaderMode.flatMap { [.glass, .diamond, .orbs, .ferro, .metaballs, .infinity, .forest, .city, .dreamcast, .anime].contains($0.kind) ? $0.kind : nil }
+            let variant = rmKindNow == .infinity ? (builder.shaderMode?.u.p1.y ?? 0) : 0   // Infinity's surface: each costs differently
+            if variant != rmVariant { rmVariant = variant; rmKind = nil }
+            if let rmKindNow {
+                // while interacting, the adaptive scale is frozen (its timings would be the reduced-resolution ones)
+                if !interacting { updateRaymarchScale(rmKindNow, maxFPS: view.window?.screen?.maximumFramesPerSecond ?? 60,
+                                                      maxScale: s.antialias ? 1.5 : 1) }
+            } else { rmKind = nil }
+            // While interacting px itself is ⅓: the raymarched pass keeps the absolute resolution it had under the old
+            // throttle (half its scale of the full size), since at ⅓ × scale Infinity's cone hits turned the empty gap into haze.
+            let rmScaleNow = interacting && rmKindNow != .dreamcast && rmKindNow != .anime ? min(1.5, max(0.15, rmScale * 0.5) * Float(Renderer.uiResDiv)) : rmScale
+            let perfScale = rmKindNow == nil ? -1 : rmScaleNow
+            var U = GPUUniforms(viewPx: px, pxScale: scale, time: Float(elapsed))
+            U.center = sizePt / 2
+            U.pan = cam.pan
+            U.zoom = cam.zoom
+            U.persp = 2.5 * min(sizePt.x, sizePt.y)
+            if !s.isVolumetric {
+                // 2D modes: tilt the whole scene plane; the sphere applies the orbit to its own geometry instead.
+                let r = cam.rotation.transpose
+                U.cam0 = SIMD4(r[0], 0); U.cam1 = SIMD4(r[1], 0); U.cam2 = SIMD4(r[2], 0)
             }
-            offscreen = rmTex
-            var u = sm.u
-            var smData = sm.data
-            DebugReplay.apply(&u, &smData)
-            u.p2.x = Float(w) / sizePt.x
-            if let fin = sm.ferro, let fg = ferroGPU, fg.restRadius > 0 {
-                // Real Metaballs at rest: blend the drawn surface into a perfect sphere of the liquid's volume
-                u.p2.y = fin.rest * fg.restDraw; u.p2.z = fg.restRadius; u.p2.w = fg.restY
-            }
-            let data = smData.isEmpty ? [Float(0)] : smData
-            let hp = MTLRenderPassDescriptor()
-            hp.colorAttachments[0].texture = offscreen
-            hp.colorAttachments[0].loadAction = .clear
-            hp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
-            hp.colorAttachments[0].storeAction = .store
-            let rmD = depthTarget("rm", w, h, keep: depthDOF)
-            attachDepth(hp, rmD, keep: depthDOF)
-            if depthDOF { rmDepth = rmD }
-            // Its own command buffer, so its GPU time can be measured by itself (that's what the scale adapts to).
-            if offscreen != nil, let rmCmd = queue.makeCommandBuffer(), let buf = upload(data, into: &shaderBufs[slot]) {
-                // (not the Forest: its geometry gains ~10 % from overlapping the previous frame's full-screen passes, and
-                // its scale is clamped to 0.5 … 1 anyway; the others lose 0 … 3 % and get honest timings)
-                if let frameEvent, frameSerial > 0, sm.forest == nil { rmCmd.encodeWaitForEvent(frameEvent, value: frameSerial) }
-                if sm.kind == .infinity {
-                    // quarter-size pre-pass first (same command buffer, so the measured time covers both)
-                    let pw = max(4, w / 4), ph = max(4, h / 4)
-                    if infPreTex?.width != pw || infPreTex?.height != ph {
-                        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r32Float, width: pw, height: ph, mipmapped: false)
-                        d.usage = [.renderTarget, .shaderRead]
-                        d.storageMode = .private
-                        infPreTex = device.makeTexture(descriptor: d)
-                    }
-                    let pp = MTLRenderPassDescriptor()
-                    pp.colorAttachments[0].texture = infPreTex
-                    pp.colorAttachments[0].loadAction = .dontCare
-                    pp.colorAttachments[0].storeAction = .store
-                    if infPreTex != nil, let prePipe = infinityPipe(u, pre: true), let pe = rmCmd.makeRenderCommandEncoder(descriptor: pp) {
-                        var pu = u
-                        pu.p2.x = Float(pw) / sizePt.x
-                        pe.setRenderPipelineState(prePipe)
-                        pe.setFragmentBytes(&pu, length: MemoryLayout<ShaderModeUniforms>.stride, index: 0)
-                        pe.setFragmentBuffer(buf, offset: 0, index: 2)
-                        pe.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-                        pe.endEncoding()
-                    }
-                } else {
-                    infPreTex = nil
-                }
-                if let fin = sm.forest, let target = offscreen {
-                    // the Forest draws itself (shadow maps, terrain, trees, water) into the off-screen target
-                    if forestGPU == nil { forestGPU = ForestGPU(device: device, queue: queue) }
-                    rmCmd.addCompletedHandler { [weak self] cb in
-                        lock.lock(); self?.gpuMsShared = (cb.gpuEndTime - cb.gpuStartTime) * 1000; self?.rmStartShared = cb.gpuStartTime; rmEnd.t = cb.gpuEndTime; lock.unlock()
-                    }
-                    forestGPU?.keepDepth = depthDOF
-                    forestGPU?.encode(cmd: rmCmd, target: target, input: fin, bands: buf, slot: slot)
-                    if depthDOF, let dt = forestGPU?.depthTexture, let rmD {
-                        // its depth buffer → inverse depth (near plane 0.25 m; 25 m counts as the subject)
-                        depthConvert(rmCmd, forestDepthPipe, dt, into: rmD, k: SIMD2(ForestGPU.near, 25))
-                    }
-                    rmCmd.commit()
-                } else if let din = sm.dreamcast, let target = offscreen {
-                    // Dreamcast: the layer stack at console resolution, then the CRT pass into the off-screen target
-                    if dreamcastGPU == nil { dreamcastGPU = DreamcastGPU(device: device) }
-                    rmCmd.addCompletedHandler { [weak self] cb in
-                        lock.lock(); self?.gpuMsShared = (cb.gpuEndTime - cb.gpuStartTime) * 1000; self?.rmStartShared = cb.gpuStartTime; rmEnd.t = cb.gpuEndTime; lock.unlock()
-                    }
-                    dreamcastGPU?.encode(cmd: rmCmd, target: target, input: din)
-                    rmDepth = nil   // no depth: the scene plane stands in for it
-                    rmCmd.commit()
-                } else if let ain = sm.anime, let target = offscreen {
-                    // Anime: the layer stack at its resolution, then the post pass (film look, impact frames) into the off-screen target
-                    if animeGPU == nil { animeGPU = AnimeGPU(device: device) }
-                    rmCmd.addCompletedHandler { [weak self] cb in
-                        lock.lock(); self?.gpuMsShared = (cb.gpuEndTime - cb.gpuStartTime) * 1000; self?.rmStartShared = cb.gpuStartTime; rmEnd.t = cb.gpuEndTime; lock.unlock()
-                    }
-                    animeGPU?.encode(cmd: rmCmd, target: target, input: ain)
-                    rmDepth = nil   // no depth: the scene plane stands in for it
-                    rmCmd.commit()
-                } else if let cin = sm.city, let target = offscreen {
-                    // the City scene: one ray-traced full-screen pass into the off-screen target
-                    if cityGPU == nil { cityGPU = CityGPU(device: device) }
-                    rmCmd.addCompletedHandler { [weak self] cb in
-                        lock.lock(); self?.gpuMsShared = (cb.gpuEndTime - cb.gpuStartTime) * 1000; self?.rmStartShared = cb.gpuStartTime; rmEnd.t = cb.gpuEndTime; lock.unlock()
-                    }
-                    cityGPU?.encode(cmd: rmCmd, target: target, input: cin)
-                    if depthDOF, let gt = cityGPU?.distanceTexture, let rmD {
-                        depthConvert(rmCmd, cityDepthPipe, gt, into: rmD, k: SIMD2(0, 60))   // 60 m counts as the subject
-                    }
-                    rmCmd.commit()
-                } else if let e = rmCmd.makeRenderCommandEncoder(descriptor: hp) {
-                rmCmd.addCompletedHandler { [weak self] cb in
-                    lock.lock(); self?.gpuMsShared = (cb.gpuEndTime - cb.gpuStartTime) * 1000; self?.rmStartShared = cb.gpuStartTime; rmEnd.t = cb.gpuEndTime; lock.unlock()
-                }
-                defer { rmCmd.commit() }
-                let rmPipe = sm.kind == .infinity ? infinityPipe(u, pre: false) : sm.kind == .glass ? glassPipe : sm.kind == .orbs ? orbsPipe
-                        : sm.kind == .ferro ? ferroPipe : sm.kind == .metaballs ? metaballsPipe : diamondPipe
-                if let rmPipe { e.setRenderPipelineState(sm.kind == .infinity ? rmPipe : dz(rmPipe)) }
-                e.setFragmentBytes(&u, length: MemoryLayout<ShaderModeUniforms>.stride, index: 0)
-                e.setFragmentBuffer(buf, offset: 0, index: 2)
-                e.setFragmentTexture(paletteTex, index: 0)
-                if sm.kind == .orbs || sm.kind == .ferro || sm.kind == .metaballs || sm.kind == .infinity {
-                    e.setFragmentTexture(envMaps.texture(for: s.chromeEnv) ?? blankTex, index: 1)
-                }
-                if let vol = sm.volume, let vt = uploadVolume(vol, size: sm.volumeSize, slot: slot) { e.setFragmentTexture(vt, index: 2) }
-                if sm.ferro != nil {
-                    if ferroGPU == nil { ferroGPU = FerroGPU(device: device) }
-                    // last frame's fluid (this frame's runs after this pass, so the pass is timed on its own)
-                    if let t = ferroGPU?.texture { e.setFragmentTexture(t, index: 2) }
-                    // where the fluid is (16³ blocks): the raymarcher skips the empty ones
-                    if let o = ferroGPU?.occupancy { e.setFragmentBuffer(o, offset: 0, index: 3) } else { e.setFragmentBuffer(zeroOcc, offset: 0, index: 3) }
-                }
-                if sm.kind == .infinity { e.setFragmentTexture(infPreTex ?? blankTex, index: 2) }
-                if rmPipe != nil { e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3) }
-                e.endEncoding()
-                }
-            }
-        } else if rmTex != nil {
-            rmTex = nil
-        }
-        // Real Metaballs' fluid: its own command buffer, after the raymarch (the next frame draws its volume)
-        if let fin = builder.shaderMode?.ferro { _ = ferroGPU?.encode(queue: queue, input: fin) }
 
-
-        let cur = scenes[sceneIndex], prev = scenes[1 - sceneIndex]
-        sceneIndex = 1 - sceneIndex
-
-        // 1. Scene
-        // Anti-aliasing: shaded surfaces (Mushrooms / Primitives in Chrome or Fresnel look) are plain triangles: draw
-        // those frames with 4× multisampling so their outlines are smooth. Lines and dots have soft edges in their own
-        // shaders already (and the passes with other pipelines have no 4× variants).
-        var msaa = s.antialias && !(builder.trisOver.isEmpty && builder.trisAdd.isEmpty) && builder.shaderMode == nil
-            && builder.spectro == nil && builder.sphere == nil && builder.particles == nil
-        if msaa && (msaaTex == nil || msaaTex!.width != cur.width || msaaTex!.height != cur.height) {
-            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: sceneFormat, width: cur.width, height: cur.height, mipmapped: false)
-            d.textureType = .type2DMultisample
-            d.sampleCount = 4
-            d.usage = .renderTarget
-            d.storageMode = device.hasUnifiedMemory ? .memoryless : .private   // only the resolved picture is kept
-            msaaTex = device.makeTexture(descriptor: d)
-        }
-        if !msaa { msaaTex = nil } else if msaaTex == nil { msaa = false }
-        // Big dots (Field / Image Particles at a large Size): their overlapping fragments are the frame's cost (Image
-        // Particles at Size 4: 150k dots of 42 px radius = 70 ms). Drawn at ½ size from 12 px radius (¼ of the fragments)
-        // and at ¼ size from 32 px when they overlap ≥ 16 deep on average (1/16), then added back through the bicubic
-        // copyFrag. A ½-size dot's edge is 2 px soft instead of 1; under that radius (or with MSAA) they're drawn as before.
-        var splatSrc: MTLTexture?, splatDepth: MTLTexture?
-        var splatFull: MTLBuffer?
-        let splatCount = builder.field.map { Int($0.u.count) } ?? builder.splat.count
-        let splatList = builder.field != nil ? fieldSegBufs[slot] : upload(builder.splat, into: &splatBufs[slot])
-        if splatCount > 0, let sbuf = splatList {
-            let rPx = builder.splatR * scale * cam.zoom
-            let cover = Float(splatCount) * .pi * rPx * rPx / max(1, px.x * px.y)
-            var div = rPx >= 32 && cover >= 16 ? 4 : rPx >= 12 ? 2 : 1
-            if msaa { div = 1 }
-            let w = max(1, cur.width / div), h = max(1, cur.height / div)
-            if div > 1, splatTex?.width != w || splatTex?.height != h {
-                let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: sceneFormat, width: w, height: h, mipmapped: false)
-                d.usage = [.renderTarget, .shaderRead]
-                d.storageMode = .private
-                splatTex = device.makeTexture(descriptor: d)
+            // GPU spectrum bands (sphere points / flow particles)
+            if let sp = builder.sphere { ensureSphere(sp.n, sp.layout, bandCount: sp.bandCount) }
+            if let pd = builder.particles {
+                ensureParticles(pd.count, pd.kind)
+                if pd.bandCount > 0 { ensureVals(pd.bandCount) }
             }
-            if div > 1, let st = splatTex {
-                let p = MTLRenderPassDescriptor()
-                p.colorAttachments[0].texture = st
-                p.colorAttachments[0].loadAction = .clear
-                p.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
-                p.colorAttachments[0].storeAction = .store
-                let sd = depthTarget("splat", w, h, keep: depthDOF)
-                attachDepth(p, sd, keep: depthDOF)
-                if depthDOF { splatDepth = sd }
-                prof?.render(p, "splat")
-                if let e = cmd.makeRenderCommandEncoder(descriptor: p) {
-                    // the same geometry at 1/div resolution: positions and widths are pixels = points × pxScale
-                    var Us = U
-                    Us.viewPx = SIMD2(Float(w), Float(h))
-                    Us.pxScale = scale * Float(w) / max(1, px.x)
-                    e.setRenderPipelineState(dz(segAddPipe))
-                    e.setVertexBuffer(sbuf, offset: 0, index: 0)
-                    e.setVertexBytes(&Us, length: MemoryLayout<GPUUniforms>.stride, index: 1)
-                    e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: splatCount)
-                    e.endEncoding()
-                    splatSrc = st
+            let gpuBands = builder.sphere?.bandCount ?? (builder.particles.map { $0.bandCount } ?? 0)
+            let cpd = MTLComputePassDescriptor()
+            prof?.compute(cpd, "compute")
+            if let ce = cmd.makeComputeCommandEncoder(descriptor: cpd) {
+                if gpuBands > 0 {
+                    let pyr = pyrBufs[slot].contents().bindMemory(to: Float.self, capacity: pyrCapacity)
+                    var offs = [UInt32](repeating: 0, count: 16)
+                    let levels = engine.analyzer.buildPyramid(into: pyr, capacity: pyrCapacity, offsets: &offs)
+                    let half = engine.analyzer.fftSize / 2
+                    let fMin = Float(max(10, s.minFreq))
+                    let fMax = max(fMin * 1.5, Float(min(s.maxFreq, engine.analyzer.sampleRate / 2 - 1)))
+                    let env = Envelope.coeffs(smoothing: s.smoothing, dt: dt)
+                    var B = BandUniforms(fMin: fMin, ratio: fMax / fMin, binHz: Float(engine.analyzer.sampleRate) / Float(engine.analyzer.fftSize),
+                                         floorDB: Float(s.floorDB), gain: Float(s.gain), tilt: Float(s.tilt),
+                                         release: env.fall, attack: env.rise,
+                                         count: UInt32(gpuBands), halfBins: UInt32(half), levels: UInt32(levels), frozen: frozen ? 1 : 0)
+                    ce.setComputePipelineState(bandKernel)
+                    ce.setBuffer(valsBuf, offset: 0, index: 0)
+                    ce.setBuffer(pyrBufs[slot], offset: 0, index: 1)
+                    ce.setBytes(offs, length: offs.count * 4, index: 2)
+                    ce.setBytes(&B, length: MemoryLayout<BandUniforms>.stride, index: 3)
+                    ce.dispatchThreads(MTLSize(width: gpuBands, height: 1, depth: 1),
+                                       threadsPerThreadgroup: MTLSize(width: min(bandKernel.maxTotalThreadsPerThreadgroup, 256), height: 1, depth: 1))
                 }
-            }
-            if splatSrc == nil { splatFull = sbuf }
-        }
-        let rp = MTLRenderPassDescriptor()
-        rp.colorAttachments[0].loadAction = .clear
-        rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
-        if msaa {
-            rp.colorAttachments[0].texture = msaaTex
-            rp.colorAttachments[0].resolveTexture = cur
-            rp.colorAttachments[0].storeAction = .multisampleResolve
-            attachDepth(rp, depthTarget("msaa", cur.width, cur.height, keep: depthDOF, samples: 4), keep: depthDOF,
-                        resolve: depthDOF ? depthTarget("scene", cur.width, cur.height, keep: true) : nil)
-        } else {
-            rp.colorAttachments[0].texture = cur
-            rp.colorAttachments[0].storeAction = .store
-            attachDepth(rp, depthTarget("scene", cur.width, cur.height, keep: depthDOF), keep: depthDOF)
-        }
-        let sceneDepth = depthDOF ? depthTargets["scene"] : nil
-        prof?.render(rp, "scene")
-        if let enc = cmd.makeRenderCommandEncoder(descriptor: rp) {
-            if let sm = builder.shaderMode {
-                if let offscreen {
-                    enc.setRenderPipelineState(dz(copyAddPipe))
-                    enc.setFragmentTexture(offscreen, index: 0)
-                    enc.setFragmentTexture(rmDepth ?? blankTex, index: 1)
-                    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-                } else if let buf = upload(sm.data.isEmpty ? [Float(0)] : sm.data, into: &shaderBufs[slot]) {
-                    var u = sm.u
-                    u.p2.x = scale
-                    enc.setRenderPipelineState(dz(sm.kind == .membrane ? membranePipe : fanPipe))
-                    enc.setFragmentBytes(&u, length: MemoryLayout<ShaderModeUniforms>.stride, index: 0)
-                    enc.setFragmentBytes(&U, length: MemoryLayout<GPUUniforms>.stride, index: 1)
-                    enc.setFragmentBuffer(buf, offset: 0, index: 2)
-                    enc.setFragmentBytes(&C, length: MemoryLayout<CompositeUniforms>.stride, index: 3)
-                    enc.setFragmentTexture(paletteTex, index: 0)
-                    enc.setFragmentTexture(mediaTex ?? blankTex, index: 1)
-                    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                // Time globe / ripples: append the new spectrum as a history column ~40×/s
+                if let sp = builder.sphere, sp.layout.usesHistory, let histBuf, !frozen {
+                    histAcc += dt * 40
+                    let pushes = min(Int(histAcc), 4)
+                    histAcc -= Double(Int(histAcc))
+                    for _ in 0..<pushes {
+                        histHead = (histHead + 1) % histCols
+                        var P = SIMD2<UInt32>(UInt32(histBands), UInt32(histHead * histBands))
+                        ce.setComputePipelineState(pushKernel)
+                        ce.setBuffer(histBuf, offset: 0, index: 0)
+                        ce.setBuffer(valsBuf, offset: 0, index: 1)
+                        ce.setBytes(&P, length: 8, index: 2)
+                        ce.dispatchThreads(MTLSize(width: histBands, height: 1, depth: 1),
+                                           threadsPerThreadgroup: MTLSize(width: min(256, pushKernel.maxTotalThreadsPerThreadgroup), height: 1, depth: 1))
+                    }
                 }
-            }
-            if var sd = builder.spectro, let tex = spectroTex {
-                sd.u.head = Float(spectroHead)
-                sd.u.rows = Float(spectroRows)
-                sd.u.cellPx = px.x / Float(sd.bands)
-                enc.setRenderPipelineState(dz(spectroPipe))
-                enc.setFragmentTexture(tex, index: 0)
-                enc.setFragmentTexture(paletteTex, index: 1)
-                enc.setFragmentBytes(&sd.u, length: MemoryLayout<SpectroUniforms>.stride, index: 0)
-                enc.setFragmentBytes(&U, length: MemoryLayout<GPUUniforms>.stride, index: 1)
-                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-            }
-            // surfaces first, so outlines and dots sit on top
-            var chromeU = ChromeUniforms(turn: Float(s.chromeTurn), blur: Float(s.chromeBlur), tint: Float(s.chromeTint),
-                                         exposure: s.chromeEnv.exposure)
-            let envTex = builder.trisOver.isEmpty && builder.trisAdd.isEmpty ? nil : envMaps.texture(for: s.chromeEnv)
-            if let buf = upload(builder.trisOver, into: &triOverBufs[slot]) {
-                enc.setRenderPipelineState(dz(msaa ? triOverPipe4 : triOverPipe))
-                enc.setVertexBuffer(buf, offset: 0, index: 0)
-                enc.setVertexBytes(&U, length: MemoryLayout<GPUUniforms>.stride, index: 1)
-                enc.setFragmentBytes(&chromeU, length: MemoryLayout<ChromeUniforms>.stride, index: 0)
-                enc.setFragmentTexture(envTex ?? blankTex, index: 0)
-                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: builder.trisOver.count)
-            }
-            if let buf = upload(builder.trisAdd, into: &triAddBufs[slot]) {
-                enc.setRenderPipelineState(dz(msaa ? triAddPipe4 : triAddPipe))
-                enc.setVertexBuffer(buf, offset: 0, index: 0)
-                enc.setVertexBytes(&U, length: MemoryLayout<GPUUniforms>.stride, index: 1)
-                enc.setFragmentBytes(&chromeU, length: MemoryLayout<ChromeUniforms>.stride, index: 0)
-                enc.setFragmentTexture(envTex ?? blankTex, index: 0)
-                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: builder.trisAdd.count)
-            }
-            if let buf = upload(builder.lines, into: &lineBufs[slot]) {
-                enc.setRenderPipelineState(dz(msaa ? segMaxPipe4 : segMaxPipe))
-                enc.setVertexBuffer(buf, offset: 0, index: 0)
-                enc.setVertexBytes(&U, length: MemoryLayout<GPUUniforms>.stride, index: 1)
-                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: builder.lines.count)
-            }
-            if let buf = upload(builder.add, into: &addBufs[slot]) {
-                enc.setRenderPipelineState(dz(msaa ? segAddPipe4 : segAddPipe))
-                enc.setVertexBuffer(buf, offset: 0, index: 0)
-                enc.setVertexBytes(&U, length: MemoryLayout<GPUUniforms>.stride, index: 1)
-                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: builder.add.count)
-            }
-            if let splatSrc {
-                enc.setRenderPipelineState(dz(copyAddPipe))
-                enc.setFragmentTexture(splatSrc, index: 0)
-                enc.setFragmentTexture(splatDepth ?? blankTex, index: 1)
-                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-            } else if let splatFull {
-                enc.setRenderPipelineState(dz(msaa ? segAddPipe4 : segAddPipe))
-                enc.setVertexBuffer(splatFull, offset: 0, index: 0)
-                enc.setVertexBytes(&U, length: MemoryLayout<GPUUniforms>.stride, index: 1)
-                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: splatCount)
-            }
-            if let sp = builder.sphere, let unitBuf, let valsBuf {
-                // spikes are quads; dots and base dots are point sprites (a quarter of the vertex work)
-                for (on, mode) in [(sp.spikes, UInt32(1)), (sp.baseDots, 2), (sp.dots, 0)] where on {
-                    if mode == 1 && spikeBuf == nil { continue }
-                    enc.setRenderPipelineState(dz(mode == 1 ? spherePipe : sphereDotPipe))
-                    enc.setVertexBuffer(mode == 1 ? spikeBuf : unitBuf, offset: 0, index: 0)
-                    enc.setVertexBuffer(valsBuf, offset: 0, index: 1)
-                    enc.setVertexBytes(&U, length: MemoryLayout<GPUUniforms>.stride, index: 3)
-                    enc.setVertexBuffer(histBuf ?? valsBuf, offset: 0, index: 4)
-                    enc.setVertexTexture(paletteTex, index: 0)
-                    var u = sp.u
-                    u.mode = mode
-                    u.histCols = UInt32(histCols)
-                    u.head = UInt32(histHead)
-                    enc.setVertexBytes(&u, length: MemoryLayout<SphereUniforms>.stride, index: 2)
-                    if mode == 1 {
-                        enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: sp.n)
+                // Sphere spikes: each point once (after the history push, which it reads)
+                if let sp = builder.sphere, sp.spikes, let unitBuf, let valsBuf {
+                    if (spikeBuf?.length ?? 0) < sp.n * 32 { spikeBuf = device.makeBuffer(length: sp.n * 32, options: .storageModePrivate) }
+                    if let spikeBuf {
+                        var u = sp.u
+                        u.mode = 1; u.histCols = UInt32(histCols); u.head = UInt32(histHead)
+                        ce.setComputePipelineState(spherePrepKernel)
+                        ce.setBuffer(unitBuf, offset: 0, index: 0)
+                        ce.setBuffer(valsBuf, offset: 0, index: 1)
+                        ce.setBytes(&u, length: MemoryLayout<SphereUniforms>.stride, index: 2)
+                        ce.setBuffer(histBuf ?? valsBuf, offset: 0, index: 4)
+                        ce.setBuffer(spikeBuf, offset: 0, index: 5)
+                        ce.setTexture(paletteTex, index: 0)
+                        ce.dispatchThreads(MTLSize(width: sp.n, height: 1, depth: 1),
+                                           threadsPerThreadgroup: MTLSize(width: min(256, spherePrepKernel.maxTotalThreadsPerThreadgroup), height: 1, depth: 1))
+                    }
+                } else if spikeBuf != nil { spikeBuf = nil }
+                // Field (Points style): step the particles and make their dots
+                if let fd = builder.field, fd.u.count > 0 { encodeField(ce, fd, slot: slot) }
+                // Particle simulation step
+                if let pd = builder.particles, let partBuf, !frozen {
+                    var sim = pd.sim
+                    let kernel = pd.kind == .cymatics ? cymaticsKernel! : flowKernel!
+                    ce.setComputePipelineState(kernel)
+                    ce.setBuffer(partBuf, offset: 0, index: 0)
+                    if pd.kind == .cymatics {
+                        ce.setBytes(&sim, length: MemoryLayout<SimUniforms>.stride, index: 1)
                     } else {
-                        var square = u.square
-                        enc.setFragmentBytes(&square, length: 4, index: 0)
-                        enc.drawPrimitives(type: .point, vertexStart: 0, vertexCount: sp.n)
+                        ce.setBuffer(valsBuf, offset: 0, index: 1)
+                        ce.setBytes(&sim, length: MemoryLayout<SimUniforms>.stride, index: 2)
+                    }
+                    ce.dispatchThreads(MTLSize(width: pd.count, height: 1, depth: 1),
+                                       threadsPerThreadgroup: MTLSize(width: min(kernel.maxTotalThreadsPerThreadgroup, 256), height: 1, depth: 1))
+                }
+                ce.endEncoding()
+            }
+            if let sd = builder.spectro { writeSpectroRows(sd) }
+
+            depthOn = isRoot && depthDOF
+            var rmDepth: MTLTexture?
+
+            // Glass Stack, Orbs and Diamond are raytraced off-screen at an adaptive resolution, then added into the scene
+            var offscreen: MTLTexture?
+            if let sm = builder.shaderMode, rmKindNow != nil {
+                let w = max(16, Int((px.x * rmScaleNow).rounded())), h = max(16, Int((px.y * rmScaleNow).rounded()))
+                if rmTex?.width != w || rmTex?.height != h {
+                    let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: sceneFormat, width: w, height: h, mipmapped: false)
+                    d.usage = [.renderTarget, .shaderRead]
+                    d.storageMode = .private
+                    rmTex = device.makeTexture(descriptor: d)
+                }
+                offscreen = rmTex
+                var u = sm.u
+                var smData = sm.data
+                DebugReplay.apply(&u, &smData)
+                u.p2.x = Float(w) / sizePt.x
+                if let fin = sm.ferro, let fg = ferroGPU, fg.restRadius > 0 {
+                    // Real Metaballs at rest: blend the drawn surface into a perfect sphere of the liquid's volume
+                    u.p2.y = fin.rest * fg.restDraw; u.p2.z = fg.restRadius; u.p2.w = fg.restY
+                }
+                let data = smData.isEmpty ? [Float(0)] : smData
+                let hp = MTLRenderPassDescriptor()
+                hp.colorAttachments[0].texture = offscreen
+                hp.colorAttachments[0].loadAction = .clear
+                hp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
+                hp.colorAttachments[0].storeAction = .store
+                let rmD = depthTarget("rm", w, h, keep: isRoot && depthDOF)
+                attachDepth(hp, rmD, keep: isRoot && depthDOF)
+                if isRoot && depthDOF { rmDepth = rmD }
+                // Its own command buffer, so its GPU time can be measured by itself (that's what the scale adapts to).
+                if offscreen != nil, let rmCmd = queue.makeCommandBuffer(), let buf = upload(data, into: &shaderBufs[slot]) {
+                    // (not the Forest: its geometry gains ~10 % from overlapping the previous frame's full-screen passes, and
+                    // its scale is clamped to 0.5 … 1 anyway; the others lose 0 … 3 % and get honest timings)
+                    if let frameEvent, frameSerial > 0, sm.forest == nil { rmCmd.encodeWaitForEvent(frameEvent, value: frameSerial) }
+                    if sm.kind == .infinity {
+                        // quarter-size pre-pass first (same command buffer, so the measured time covers both)
+                        let pw = max(4, w / 4), ph = max(4, h / 4)
+                        if infPreTex?.width != pw || infPreTex?.height != ph {
+                            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r32Float, width: pw, height: ph, mipmapped: false)
+                            d.usage = [.renderTarget, .shaderRead]
+                            d.storageMode = .private
+                            infPreTex = device.makeTexture(descriptor: d)
+                        }
+                        let pp = MTLRenderPassDescriptor()
+                        pp.colorAttachments[0].texture = infPreTex
+                        pp.colorAttachments[0].loadAction = .dontCare
+                        pp.colorAttachments[0].storeAction = .store
+                        if infPreTex != nil, let prePipe = infinityPipe(u, pre: true), let pe = rmCmd.makeRenderCommandEncoder(descriptor: pp) {
+                            var pu = u
+                            pu.p2.x = Float(pw) / sizePt.x
+                            pe.setRenderPipelineState(prePipe)
+                            pe.setFragmentBytes(&pu, length: MemoryLayout<ShaderModeUniforms>.stride, index: 0)
+                            pe.setFragmentBuffer(buf, offset: 0, index: 2)
+                            pe.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                            pe.endEncoding()
+                        }
+                    } else {
+                        infPreTex = nil
+                    }
+                    if let fin = sm.forest, let target = offscreen {
+                        // the Forest draws itself (shadow maps, terrain, trees, water) into the off-screen target
+                        if forestGPU == nil { forestGPU = ForestGPU(device: device, queue: queue) }
+                        rmCmd.addCompletedHandler { [st = L] cb in
+                            lock.lock(); st.gpuMsShared = (cb.gpuEndTime - cb.gpuStartTime) * 1000; st.rmStartShared = cb.gpuStartTime; rmEnd.t = cb.gpuEndTime; lock.unlock()
+                        }
+                        forestGPU?.keepDepth = depthDOF
+                        forestGPU?.encode(cmd: rmCmd, target: target, input: fin, bands: buf, slot: slot)
+                        if depthDOF, let dt = forestGPU?.depthTexture, let rmD {
+                            // its depth buffer → inverse depth (near plane 0.25 m; 25 m counts as the subject)
+                            depthConvert(rmCmd, forestDepthPipe, dt, into: rmD, k: SIMD2(ForestGPU.near, 25))
+                        }
+                        rmCmd.commit()
+                    } else if let din = sm.dreamcast, let target = offscreen {
+                        // Dreamcast: the layer stack at console resolution, then the CRT pass into the off-screen target
+                        if dreamcastGPU == nil { dreamcastGPU = DreamcastGPU(device: device) }
+                        rmCmd.addCompletedHandler { [st = L] cb in
+                            lock.lock(); st.gpuMsShared = (cb.gpuEndTime - cb.gpuStartTime) * 1000; st.rmStartShared = cb.gpuStartTime; rmEnd.t = cb.gpuEndTime; lock.unlock()
+                        }
+                        dreamcastGPU?.encode(cmd: rmCmd, target: target, input: din)
+                        rmDepth = nil   // no depth: the scene plane stands in for it
+                        rmCmd.commit()
+                    } else if let ain = sm.anime, let target = offscreen {
+                        // Anime: the layer stack at its resolution, then the post pass (film look, impact frames) into the off-screen target
+                        if animeGPU == nil { animeGPU = AnimeGPU(device: device) }
+                        rmCmd.addCompletedHandler { [st = L] cb in
+                            lock.lock(); st.gpuMsShared = (cb.gpuEndTime - cb.gpuStartTime) * 1000; st.rmStartShared = cb.gpuStartTime; rmEnd.t = cb.gpuEndTime; lock.unlock()
+                        }
+                        animeGPU?.encode(cmd: rmCmd, target: target, input: ain)
+                        rmDepth = nil   // no depth: the scene plane stands in for it
+                        rmCmd.commit()
+                    } else if let cin = sm.city, let target = offscreen {
+                        // the City scene: one ray-traced full-screen pass into the off-screen target
+                        if cityGPU == nil { cityGPU = CityGPU(device: device) }
+                        rmCmd.addCompletedHandler { [st = L] cb in
+                            lock.lock(); st.gpuMsShared = (cb.gpuEndTime - cb.gpuStartTime) * 1000; st.rmStartShared = cb.gpuStartTime; rmEnd.t = cb.gpuEndTime; lock.unlock()
+                        }
+                        cityGPU?.encode(cmd: rmCmd, target: target, input: cin)
+                        if depthDOF, let gt = cityGPU?.distanceTexture, let rmD {
+                            depthConvert(rmCmd, cityDepthPipe, gt, into: rmD, k: SIMD2(0, 60))   // 60 m counts as the subject
+                        }
+                        rmCmd.commit()
+                    } else if let e = rmCmd.makeRenderCommandEncoder(descriptor: hp) {
+                    rmCmd.addCompletedHandler { [st = L] cb in
+                        lock.lock(); st.gpuMsShared = (cb.gpuEndTime - cb.gpuStartTime) * 1000; st.rmStartShared = cb.gpuStartTime; rmEnd.t = cb.gpuEndTime; lock.unlock()
+                    }
+                    defer { rmCmd.commit() }
+                    let rmPipe = sm.kind == .infinity ? infinityPipe(u, pre: false) : sm.kind == .glass ? glassPipe : sm.kind == .orbs ? orbsPipe
+                            : sm.kind == .ferro ? ferroPipe : sm.kind == .metaballs ? metaballsPipe : diamondPipe
+                    if let rmPipe { e.setRenderPipelineState(sm.kind == .infinity ? rmPipe : dz(rmPipe)) }
+                    e.setFragmentBytes(&u, length: MemoryLayout<ShaderModeUniforms>.stride, index: 0)
+                    e.setFragmentBuffer(buf, offset: 0, index: 2)
+                    e.setFragmentTexture(paletteTex, index: 0)
+                    if sm.kind == .orbs || sm.kind == .ferro || sm.kind == .metaballs || sm.kind == .infinity {
+                        e.setFragmentTexture(envMaps.texture(for: s.chromeEnv) ?? blankTex, index: 1)
+                    }
+                    if let vol = sm.volume, let vt = uploadVolume(vol, size: sm.volumeSize, slot: slot) { e.setFragmentTexture(vt, index: 2) }
+                    if sm.ferro != nil {
+                        if ferroGPU == nil { ferroGPU = FerroGPU(device: device) }
+                        // last frame's fluid (this frame's runs after this pass, so the pass is timed on its own)
+                        if let t = ferroGPU?.texture { e.setFragmentTexture(t, index: 2) }
+                        // where the fluid is (16³ blocks): the raymarcher skips the empty ones
+                        if let o = ferroGPU?.occupancy { e.setFragmentBuffer(o, offset: 0, index: 3) } else { e.setFragmentBuffer(zeroOcc, offset: 0, index: 3) }
+                    }
+                    if sm.kind == .infinity { e.setFragmentTexture(infPreTex ?? blankTex, index: 2) }
+                    if rmPipe != nil { e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3) }
+                    e.endEncoding()
                     }
                 }
+            } else if rmTex != nil {
+                rmTex = nil
             }
-            if let pd = builder.particles, let partBuf {
-                var d = pd.draw
-                let dots = d.streak <= 0
-                enc.setRenderPipelineState(dz(dots ? partDotPipe : partPipe))
-                enc.setVertexBuffer(partBuf, offset: 0, index: 0)
-                enc.setVertexBuffer(valsBuf ?? partBuf, offset: 0, index: 1)
-                enc.setVertexBytes(&d, length: MemoryLayout<PartDrawUniforms>.stride, index: 2)
-                enc.setVertexBytes(&U, length: MemoryLayout<GPUUniforms>.stride, index: 3)
-                enc.setVertexTexture(paletteTex, index: 0)
-                if dots {
-                    var square = d.square
-                    enc.setFragmentBytes(&square, length: 4, index: 0)
-                    enc.drawPrimitives(type: .point, vertexStart: 0, vertexCount: pd.count)
-                } else {
-                    enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: pd.count)
+            // Real Metaballs' fluid: its own command buffer, after the raymarch (the next frame draws its volume)
+            if let fin = builder.shaderMode?.ferro { _ = ferroGPU?.encode(queue: queue, input: fin) }
+
+
+            let cur = scenes[sceneIndex], prev = scenes[1 - sceneIndex]
+            sceneIndex = 1 - sceneIndex
+
+            // 1. Scene
+            // Anti-aliasing: shaded surfaces (Mushrooms / Primitives in Chrome or Fresnel look) are plain triangles: draw
+            // those frames with 4× multisampling so their outlines are smooth. Lines and dots have soft edges in their own
+            // shaders already (and the passes with other pipelines have no 4× variants).
+            var msaa = s.antialias && !(builder.trisOver.isEmpty && builder.trisAdd.isEmpty) && builder.shaderMode == nil
+                && builder.spectro == nil && builder.sphere == nil && builder.particles == nil
+            if msaa && (msaaTex == nil || msaaTex!.width != cur.width || msaaTex!.height != cur.height) {
+                let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: sceneFormat, width: cur.width, height: cur.height, mipmapped: false)
+                d.textureType = .type2DMultisample
+                d.sampleCount = 4
+                d.usage = .renderTarget
+                d.storageMode = device.hasUnifiedMemory ? .memoryless : .private   // only the resolved picture is kept
+                msaaTex = device.makeTexture(descriptor: d)
+            }
+            if !msaa { msaaTex = nil } else if msaaTex == nil { msaa = false }
+            // Big dots (Field / Image Particles at a large Size): their overlapping fragments are the frame's cost (Image
+            // Particles at Size 4: 150k dots of 42 px radius = 70 ms). Drawn at ½ size from 12 px radius (¼ of the fragments)
+            // and at ¼ size from 32 px when they overlap ≥ 16 deep on average (1/16), then added back through the bicubic
+            // copyFrag. A ½-size dot's edge is 2 px soft instead of 1; under that radius (or with MSAA) they're drawn as before.
+            var splatSrc: MTLTexture?, splatDepth: MTLTexture?
+            var splatFull: MTLBuffer?
+            let splatCount = builder.field.map { Int($0.u.count) } ?? builder.splat.count
+            let splatList = builder.field != nil ? fieldSegBufs[slot] : upload(builder.splat, into: &splatBufs[slot])
+            if splatCount > 0, let sbuf = splatList {
+                let rPx = builder.splatR * scale * cam.zoom
+                let cover = Float(splatCount) * .pi * rPx * rPx / max(1, px.x * px.y)
+                var div = rPx >= 32 && cover >= 16 ? 4 : rPx >= 12 ? 2 : 1
+                if msaa { div = 1 }
+                let w = max(1, cur.width / div), h = max(1, cur.height / div)
+                if div > 1, splatTex?.width != w || splatTex?.height != h {
+                    let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: sceneFormat, width: w, height: h, mipmapped: false)
+                    d.usage = [.renderTarget, .shaderRead]
+                    d.storageMode = .private
+                    splatTex = device.makeTexture(descriptor: d)
                 }
+                if div > 1, let st = splatTex {
+                    let p = MTLRenderPassDescriptor()
+                    p.colorAttachments[0].texture = st
+                    p.colorAttachments[0].loadAction = .clear
+                    p.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
+                    p.colorAttachments[0].storeAction = .store
+                    let sd = depthTarget("splat", w, h, keep: isRoot && depthDOF)
+                    attachDepth(p, sd, keep: isRoot && depthDOF)
+                    if isRoot && depthDOF { splatDepth = sd }
+                    prof?.render(p, "splat")
+                    if let e = cmd.makeRenderCommandEncoder(descriptor: p) {
+                        // the same geometry at 1/div resolution: positions and widths are pixels = points × pxScale
+                        var Us = U
+                        Us.viewPx = SIMD2(Float(w), Float(h))
+                        Us.pxScale = scale * Float(w) / max(1, px.x)
+                        e.setRenderPipelineState(dz(segAddPipe))
+                        e.setVertexBuffer(sbuf, offset: 0, index: 0)
+                        e.setVertexBytes(&Us, length: MemoryLayout<GPUUniforms>.stride, index: 1)
+                        e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: splatCount)
+                        e.endEncoding()
+                        splatSrc = st
+                    }
+                }
+                if splatSrc == nil { splatFull = sbuf }
             }
-            // Trails + warp feedback: keep the brighter of (previous frame, warped × decay) and the new frame
-            if s.mode.uses(.persistence) && (s.persistence > 0.01 || s.warp > 0.01) {
-                var W = warpUniforms(s, dt: dt, time: elapsed, aspect: px.x / max(px.y, 1), beat: rc.beat)
-                enc.setRenderPipelineState(dz(msaa ? fadePipe4 : fadePipe))
-                enc.setFragmentTexture(prev, index: 0)
-                enc.setFragmentBytes(&W, length: MemoryLayout<WarpUniforms>.stride, index: 0)
-                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            let rp = MTLRenderPassDescriptor()
+            rp.colorAttachments[0].loadAction = .clear
+            rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
+            if msaa {
+                rp.colorAttachments[0].texture = msaaTex
+                rp.colorAttachments[0].resolveTexture = cur
+                rp.colorAttachments[0].storeAction = .multisampleResolve
+                attachDepth(rp, depthTarget("msaa", cur.width, cur.height, keep: isRoot && depthDOF, samples: 4), keep: isRoot && depthDOF,
+                            resolve: isRoot && depthDOF ? depthTarget("scene", cur.width, cur.height, keep: true) : nil)
+            } else {
+                rp.colorAttachments[0].texture = cur
+                rp.colorAttachments[0].storeAction = .store
+                attachDepth(rp, depthTarget("scene", cur.width, cur.height, keep: isRoot && depthDOF), keep: isRoot && depthDOF)
             }
-            enc.endEncoding()
+            let sceneDepth = isRoot && depthDOF ? depthTargets["scene"] : nil
+            prof?.render(rp, "scene")
+            if let enc = cmd.makeRenderCommandEncoder(descriptor: rp) {
+                if let sm = builder.shaderMode {
+                    if let offscreen {
+                        enc.setRenderPipelineState(dz(copyAddPipe))
+                        enc.setFragmentTexture(offscreen, index: 0)
+                        enc.setFragmentTexture(rmDepth ?? blankTex, index: 1)
+                        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                    } else if let buf = upload(sm.data.isEmpty ? [Float(0)] : sm.data, into: &shaderBufs[slot]) {
+                        var u = sm.u
+                        u.p2.x = scale
+                        enc.setRenderPipelineState(dz(sm.kind == .membrane ? membranePipe : fanPipe))
+                        enc.setFragmentBytes(&u, length: MemoryLayout<ShaderModeUniforms>.stride, index: 0)
+                        enc.setFragmentBytes(&U, length: MemoryLayout<GPUUniforms>.stride, index: 1)
+                        enc.setFragmentBuffer(buf, offset: 0, index: 2)
+                        enc.setFragmentBytes(&C, length: MemoryLayout<CompositeUniforms>.stride, index: 3)
+                        enc.setFragmentTexture(paletteTex, index: 0)
+                        enc.setFragmentTexture(mediaTex ?? blankTex, index: 1)
+                        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                    }
+                }
+                if var sd = builder.spectro, let tex = spectroTex {
+                    sd.u.head = Float(spectroHead)
+                    sd.u.rows = Float(spectroRows)
+                    sd.u.cellPx = px.x / Float(sd.bands)
+                    enc.setRenderPipelineState(dz(spectroPipe))
+                    enc.setFragmentTexture(tex, index: 0)
+                    enc.setFragmentTexture(paletteTex, index: 1)
+                    enc.setFragmentBytes(&sd.u, length: MemoryLayout<SpectroUniforms>.stride, index: 0)
+                    enc.setFragmentBytes(&U, length: MemoryLayout<GPUUniforms>.stride, index: 1)
+                    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                }
+                // surfaces first, so outlines and dots sit on top
+                var chromeU = ChromeUniforms(turn: Float(s.chromeTurn), blur: Float(s.chromeBlur), tint: Float(s.chromeTint),
+                                             exposure: s.chromeEnv.exposure)
+                let envTex = builder.trisOver.isEmpty && builder.trisAdd.isEmpty ? nil : envMaps.texture(for: s.chromeEnv)
+                if let buf = upload(builder.trisOver, into: &triOverBufs[slot]) {
+                    enc.setRenderPipelineState(dz(msaa ? triOverPipe4 : triOverPipe))
+                    enc.setVertexBuffer(buf, offset: 0, index: 0)
+                    enc.setVertexBytes(&U, length: MemoryLayout<GPUUniforms>.stride, index: 1)
+                    enc.setFragmentBytes(&chromeU, length: MemoryLayout<ChromeUniforms>.stride, index: 0)
+                    enc.setFragmentTexture(envTex ?? blankTex, index: 0)
+                    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: builder.trisOver.count)
+                }
+                if let buf = upload(builder.trisAdd, into: &triAddBufs[slot]) {
+                    enc.setRenderPipelineState(dz(msaa ? triAddPipe4 : triAddPipe))
+                    enc.setVertexBuffer(buf, offset: 0, index: 0)
+                    enc.setVertexBytes(&U, length: MemoryLayout<GPUUniforms>.stride, index: 1)
+                    enc.setFragmentBytes(&chromeU, length: MemoryLayout<ChromeUniforms>.stride, index: 0)
+                    enc.setFragmentTexture(envTex ?? blankTex, index: 0)
+                    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: builder.trisAdd.count)
+                }
+                if let buf = upload(builder.lines, into: &lineBufs[slot]) {
+                    enc.setRenderPipelineState(dz(msaa ? segMaxPipe4 : segMaxPipe))
+                    enc.setVertexBuffer(buf, offset: 0, index: 0)
+                    enc.setVertexBytes(&U, length: MemoryLayout<GPUUniforms>.stride, index: 1)
+                    enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: builder.lines.count)
+                }
+                if let buf = upload(builder.add, into: &addBufs[slot]) {
+                    enc.setRenderPipelineState(dz(msaa ? segAddPipe4 : segAddPipe))
+                    enc.setVertexBuffer(buf, offset: 0, index: 0)
+                    enc.setVertexBytes(&U, length: MemoryLayout<GPUUniforms>.stride, index: 1)
+                    enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: builder.add.count)
+                }
+                if let splatSrc {
+                    enc.setRenderPipelineState(dz(copyAddPipe))
+                    enc.setFragmentTexture(splatSrc, index: 0)
+                    enc.setFragmentTexture(splatDepth ?? blankTex, index: 1)
+                    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                } else if let splatFull {
+                    enc.setRenderPipelineState(dz(msaa ? segAddPipe4 : segAddPipe))
+                    enc.setVertexBuffer(splatFull, offset: 0, index: 0)
+                    enc.setVertexBytes(&U, length: MemoryLayout<GPUUniforms>.stride, index: 1)
+                    enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: splatCount)
+                }
+                if let sp = builder.sphere, let unitBuf, let valsBuf {
+                    // spikes are quads; dots and base dots are point sprites (a quarter of the vertex work)
+                    for (on, mode) in [(sp.spikes, UInt32(1)), (sp.baseDots, 2), (sp.dots, 0)] where on {
+                        if mode == 1 && spikeBuf == nil { continue }
+                        enc.setRenderPipelineState(dz(mode == 1 ? spherePipe : sphereDotPipe))
+                        enc.setVertexBuffer(mode == 1 ? spikeBuf : unitBuf, offset: 0, index: 0)
+                        enc.setVertexBuffer(valsBuf, offset: 0, index: 1)
+                        enc.setVertexBytes(&U, length: MemoryLayout<GPUUniforms>.stride, index: 3)
+                        enc.setVertexBuffer(histBuf ?? valsBuf, offset: 0, index: 4)
+                        enc.setVertexTexture(paletteTex, index: 0)
+                        var u = sp.u
+                        u.mode = mode
+                        u.histCols = UInt32(histCols)
+                        u.head = UInt32(histHead)
+                        enc.setVertexBytes(&u, length: MemoryLayout<SphereUniforms>.stride, index: 2)
+                        if mode == 1 {
+                            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: sp.n)
+                        } else {
+                            var square = u.square
+                            enc.setFragmentBytes(&square, length: 4, index: 0)
+                            enc.drawPrimitives(type: .point, vertexStart: 0, vertexCount: sp.n)
+                        }
+                    }
+                }
+                if let pd = builder.particles, let partBuf {
+                    var d = pd.draw
+                    let dots = d.streak <= 0
+                    enc.setRenderPipelineState(dz(dots ? partDotPipe : partPipe))
+                    enc.setVertexBuffer(partBuf, offset: 0, index: 0)
+                    enc.setVertexBuffer(valsBuf ?? partBuf, offset: 0, index: 1)
+                    enc.setVertexBytes(&d, length: MemoryLayout<PartDrawUniforms>.stride, index: 2)
+                    enc.setVertexBytes(&U, length: MemoryLayout<GPUUniforms>.stride, index: 3)
+                    enc.setVertexTexture(paletteTex, index: 0)
+                    if dots {
+                        var square = d.square
+                        enc.setFragmentBytes(&square, length: 4, index: 0)
+                        enc.drawPrimitives(type: .point, vertexStart: 0, vertexCount: pd.count)
+                    } else {
+                        enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: pd.count)
+                    }
+                }
+                // Trails + warp feedback: keep the brighter of (previous frame, warped × decay) and the new frame
+                if s.mode.uses(.persistence) && (s.persistence > 0.01 || s.warp > 0.01) {
+                    var W = warpUniforms(s, dt: dt, time: elapsed, aspect: px.x / max(px.y, 1), beat: rc.beat)
+                    enc.setRenderPipelineState(dz(msaa ? fadePipe4 : fadePipe))
+                    enc.setFragmentTexture(prev, index: 0)
+                    enc.setFragmentBytes(&W, length: MemoryLayout<WarpUniforms>.stride, index: 0)
+                    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                }
+                enc.endEncoding()
+            }
+
+            return LayerOut(st: job.st, cur: cur, depth: sceneDepth, U: U, rmEnd: rmEnd, perfScale: perfScale)
         }
+
+        guard let root = encodeLayer(layerJobs[0], isRoot: true) else { L = rootState; semaphore.signal(); return }
+        var outs = [root]
+        var outJobs = [layerJobs[0]]
+        for job in layerJobs.dropFirst() {
+            if let o = encodeLayer(job, isRoot: false) { outs.append(o); outJobs.append(job) }
+        }
+        L = rootState
+        let sceneDepth = root.depth, U = root.U
+        // several layers: combined into one picture (and the glow's source, each layer weighted by its own Glow)
+        var cur = root.cur
+        var glowSource: MTLTexture?
+        var glowWide = Float(s.glow)
+        if outs.count > 1, let stacked = stackLayers(cmd, outs, outJobs, rootGlow: C.glow) {
+            cur = stacked.picture
+            glowSource = stacked.glow
+            C.glow = stacked.glow != nil ? 1 : 0   // each layer's Glow is in the source already
+            glowWide = stacked.glowMax
+        } else if stackTex != nil {
+            stackTex = nil; glowSrc = nil
+        }
+        let perfScale = root.perfScale
+        let timed = outs.filter { $0.perfScale >= 0 }
+        cmd.addCompletedHandler { [weak self] cb in
+            if let e = cb.error { NSLog("soundwatch: GPU frame failed: \(e)") }
+            // gpu = the whole frame; rm = the off-screen raymarch pass, which runs in its own command buffer just
+            // before this one (so the frame is timed from that pass's start)
+            lock.lock()
+            let rm = root.st.gpuMsShared
+            let rmStart = timed.map(\.st.rmStartShared).filter { $0 > 0 }.min() ?? 0
+            lock.unlock()
+            let start = timed.isEmpty || rmStart <= 0 ? cb.gpuStartTime : min(cb.gpuStartTime, rmStart)
+            let frameMs = (cb.gpuEndTime - start) * 1000
+            if frameMs > 0, frameMs < 1000 {
+                lock.lock()
+                if interacting { self?.uiGpuShared = frameMs } else { self?.frameGpuShared = frameMs }
+                lock.unlock()
+            }
+            lock.lock()
+            if !interacting {
+                for o in timed where o.rmEnd.t > 0 && cb.gpuEndTime >= o.rmEnd.t { o.st.restMsShared = (cb.gpuEndTime - o.rmEnd.t) * 1000 }
+            }
+            lock.unlock()
+            if Renderer.perf {
+                print(String(format: "PERF cpu=%.2f draw=%.2f gpu=%.2f rm=%.2f scale=%.2f fluid=%.2f t=%.4f%@", cpuMs, (drawEnd.t - drawStart) * 1000, frameMs,
+                             perfScale < 0 ? 0 : rm, abs(perfScale), root.st.ferroGPU?.gpuMs ?? 0, cb.gpuEndTime,
+                             (interacting ? " ui" : "") as NSString))
+            }
+            sem.signal()
+        }
+
 
         // 1b. Depth of field: the rest of the frame (bloom, soft focus, composite) reads the defocused copy; `cur`
         // itself stays sharp (next frame's trails / warp feedback read it).
@@ -1559,23 +1670,25 @@ final class Renderer: NSObject, MTKViewDelegate {
             e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             e.endEncoding()
         }
-        let bloomOn = s.glow > 0.01
+        let bloomOn = glowSource != nil ? C.glow > 0 : s.glow > 0.01
         let softOn = s.softFocus > 0.005 || s.fringe > 0.005, streakOn = s.streak > 0.005
-        if bloomOn || softOn || streakOn { pass(bloomA, box4Pipe, sceneTex) }
+        if (bloomOn && glowSource == nil) || softOn || streakOn { pass(bloomA, box4Pipe, sceneTex) }
+        // (several layers: the glow starts from their own ¼-size source, each weighted by its layer's Glow)
+        let bloomSrc = glowSource ?? bloomA
         if bloomOn {
             // Pyramid: halve down, then add each level back onto the one above. `wide` weights the wider levels:
             // more Glow = a wider halo (as before); the total is normalised so the glow's overall energy is unchanged.
-            let wide = Float(0.5 + 0.35 * s.glow)
-            var src = bloomA
+            let wide = 0.5 + 0.35 * glowWide
+            var src = bloomSrc
             for m in bloomMips { pass(m, bloomDownPipe, src); src = m }
             if bloomMips.count > 1 {
                 for i in stride(from: bloomMips.count - 2, through: 0, by: -1) { pass(bloomMips[i], bloomUpPipe, bloomMips[i + 1], k: wide, load: true) }
             }
             if let first = bloomMips.first {
-                pass(bloomB, bloomTopPipe, first, bloomA, k: wide)
+                pass(bloomB, bloomTopPipe, first, bloomSrc, k: wide)
                 C.glow /= (0...bloomMips.count).reduce(Float(0)) { $0 + pow(wide, Float($1)) }
             } else {
-                pass(bloomB, bloomDownPipe, bloomA)
+                pass(bloomB, bloomDownPipe, bloomSrc)
             }
         }
         // Soft focus / fringe: a much wider blur. Streak: vertical only, growing steps.
@@ -1842,4 +1955,199 @@ struct SplitMix: RandomNumberGenerator {
         return z ^ (z >> 31)
     }
     mutating func unit() -> Double { Double(next() >> 11) / Double(1 << 53) }
+}
+
+/// Everything the renderer keeps per layer: its scene targets (trails), the off-screen pass and its adaptive scale,
+/// the GPU buffers of its visualizer and the heavy modes' own renderers. `Renderer` forwards its old property names
+/// to the state of the layer being encoded (`Renderer.L`).
+final class LayerGPUState {
+    let builder = FrameBuilder()
+    /// Field (Points style): the dots the GPU made this frame (per slot, like the uploaded splat lists)
+    var fieldSegBufs: [MTLBuffer?] = .init(repeating: nil, count: Renderer.inFlight)
+    /// Spikes: every sphere point computed once per frame (SpikeP, 32 bytes each)
+    var spikeBuf: MTLBuffer?
+    var infPreTex: MTLTexture?
+    var volTex: [MTLTexture?] = .init(repeating: nil, count: Renderer.inFlight)
+    /// The heavy modes' own renderers (made on first use).
+    var ferroGPU: FerroGPU?
+    var forestGPU: ForestGPU?
+    var cityGPU: CityGPU?
+    var dreamcastGPU: DreamcastGPU?
+    var animeGPU: AnimeGPU?
+    var shaderBufs: [MTLBuffer?] = .init(repeating: nil, count: Renderer.inFlight)
+    /// Off-screen target for the raymarched modes, `rmScale` × the drawable size. The scale adapts to the measured
+    /// GPU time: full resolution when the scene is cheap, lower when it's heavy, so the frame rate holds either way.
+    var rmTex: MTLTexture?
+    var rmScale: Float = 0.5
+    var rmKind: ShaderModeKind?
+    /// Infinity's surface (solid / reflective / glass): each costs differently, so the adaptive scale starts over when it changes.
+    var rmVariant: Float = -1
+    var rmFast = true      // aiming for the display's full 120 Hz (else 60)
+    var rmHold = 0         // frames to wait before the next change
+    var rmCalm = 0         // frames in a row with room to raise the scale
+    var rmCeil: Float = 1  // a scale that recently proved too expensive
+    var rmCeilAge = 0
+    var gpuEMA: Double = 0
+    /// GPU time of the rest of the frame after the off-screen pass (scene, depth of field, bloom, composite): the
+    /// adaptive scale's budget is the display's frame time minus this.
+    var restMsShared: Double = 0
+    var restEMA: Double = 0
+    var gpuMsShared: Double = 0
+    var rmStartShared: Double = 0
+    var triOverBufs: [MTLBuffer?] = .init(repeating: nil, count: Renderer.inFlight)
+    var triAddBufs: [MTLBuffer?] = .init(repeating: nil, count: Renderer.inFlight)
+    var partBuf: MTLBuffer?
+    var partCount = 0
+    var partKind: ParticleKind?
+    var histBuf: MTLBuffer?
+    var histBands = 0
+    var histHead = 0
+    var histAcc: Double = 0
+    var unitLayout: SphereLayout?
+    /// The layer's picture: two targets, this frame's and last frame's (trails / warp feedback read it).
+    var scenes: [MTLTexture] = []
+    var sceneIndex = 0
+    var addBufs: [MTLBuffer?] = .init(repeating: nil, count: Renderer.inFlight)
+    var splatBufs: [MTLBuffer?] = .init(repeating: nil, count: Renderer.inFlight)
+    /// Big dots drawn at ½ or ¼ size (`FrameBuilder.splat`); made on first use.
+    var splatTex: MTLTexture?
+    var lineBufs: [MTLBuffer?] = .init(repeating: nil, count: Renderer.inFlight)
+    var unitBuf: MTLBuffer?
+    var unitCount = 0
+    var valsBuf: MTLBuffer?
+    var valsCount = 0
+    var spectroTex: MTLTexture?
+    var spectroHead = 0
+    var paletteTex: MTLTexture?
+    var paletteKey: String?
+    /// ¼- and 1/16-size smoothed copies of the layer's picture, for its Distort (made when it distorts).
+    var bendTex4: MTLTexture?
+    var bendTex16: MTLTexture?
+    /// Its slope field (rg16Float, ¼ size), read by the stack pass.
+    var bendField: MTLTexture?
+}
+
+extension Renderer {
+    /// Modes whose picture has solid surfaces (dark ones too): their alpha is their coverage. The others are light on
+    /// black: as overlays their brightness is their coverage.
+    static let coverageKinds: Set<ShaderModeKind> = [.metaballs, .ferro, .infinity, .forest, .city, .dreamcast, .anime]
+
+    /// How strongly a layer glows (the composite's glow factor before normalising): its Glow, lifted by the beat,
+    /// toned down for the modes that are whole lit pictures.
+    static func glowWeight(_ rc: RenderContext, _ kind: ShaderModeKind?) -> Float {
+        guard rc.s.glow > 0.01 else { return 0 }
+        var g = Float(rc.s.glow) * (1 + 1.5 * rc.beat)
+        if kind == .forest { g *= 0.2 }
+        if kind == .dreamcast || kind == .anime { g *= 0.3 }
+        return g
+    }
+
+    /// Several layers: puts the overlays over layer 1 (blend, opacity, position, turn, size) into `stackTex`, and makes
+    /// the glow's ¼-size source (each layer weighted by its own Glow) in `glowSrc` if any layer glows.
+    fileprivate func stackLayers(_ cmd: MTLCommandBuffer, _ outs: [LayerOut], _ jobs: [LayerJob], rootGlow: Float)
+        -> (picture: MTLTexture, glow: MTLTexture?, glowMax: Float)? {
+        let w = targetSize.x, h = targetSize.y
+        func tex(_ w: Int, _ h: Int) -> MTLTexture? {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: sceneFormat, width: max(1, w), height: max(1, h), mipmapped: false)
+            d.usage = [.renderTarget, .shaderRead]
+            d.storageMode = .private
+            return device.makeTexture(descriptor: d)
+        }
+        if stackTex?.width != w || stackTex?.height != h { stackTex = tex(w, h) }
+        guard let stackTex, let bloomA, let blankTex else { return nil }
+        if glowSrc?.width != bloomA.width || glowSrc?.height != bloomA.height { glowSrc = tex(bloomA.width, bloomA.height) }
+        let n = min(outs.count - 1, 4)
+        var u = [SIMD4<Float>](repeating: .zero, count: 13)
+        u[0] = SIMD4(Float(n), Float(w) / Float(max(h, 1)), rootGlow, 0)
+        var anyGlow = rootGlow > 0
+        var glowMax: Float = rootGlow > 0 ? Float(jobs[0].rc.s.glow) : 0
+        for i in 0..<n {
+            let job = jobs[i + 1]
+            guard let layer = job.layer else { continue }
+            let kind = job.st.builder.shaderMode?.kind
+            let g = Self.glowWeight(job.rc, kind)
+            if g > 0 { anyGlow = true; glowMax = max(glowMax, Float(job.rc.s.glow)) }
+            u[1 + i * 3] = SIMD4(layer.blend.shaderIndex, Float(min(1, max(0, layer.opacity))),
+                                 kind.map { Self.coverageKinds.contains($0) } == true ? 1 : 0, g)
+            u[2 + i * 3] = SIMD4(Float(layer.x), Float(layer.y), Float(layer.rotate * .pi / 180), 1 / Float(max(0.05, layer.scale)))
+            let m = Float(min(1, max(0, layer.mask)))
+            u[3 + i * 3] = SIMD4(Float(min(1, max(0, layer.distort))), Float(0.002 + 0.03 * min(1, max(0, layer.distortSoft))),
+                                 layer.maskInvert ? -m : m, Float(min(1, max(0, layer.tint))))
+        }
+        let layerTex = (0..<4).map { i in i < n ? outs[i + 1].cur : blankTex }
+        // Distort reads the layer's slope from smoothed small copies (box4 = 4×4 average, twice)
+        var bend = [MTLTexture](repeating: blankTex, count: 4)
+        func down(_ dst: MTLTexture, _ pipe: MTLRenderPipelineState, _ src: MTLTexture, _ src2: MTLTexture? = nil, _ bu: [SIMD4<Float>] = []) {
+            let p = MTLRenderPassDescriptor()
+            p.colorAttachments[0].texture = dst
+            p.colorAttachments[0].loadAction = .dontCare
+            p.colorAttachments[0].storeAction = .store
+            prof?.render(p, "layerBend")
+            guard let e = cmd.makeRenderCommandEncoder(descriptor: p) else { return }
+            e.setRenderPipelineState(pipe)
+            e.setFragmentTexture(src, index: 0)
+            if let src2 { e.setFragmentTexture(src2, index: 1) }
+            if !bu.isEmpty { e.setFragmentBytes(bu, length: bu.count * 16, index: 0) }
+            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            e.endEncoding()
+        }
+        for i in 0..<n {
+            let st = outs[i + 1].st
+            guard let layer = jobs[i + 1].layer, layer.distort > 0.001 else {
+                st.bendTex4 = nil; st.bendTex16 = nil; st.bendField = nil; continue
+            }
+            let w4 = max(1, (w + 3) / 4), h4 = max(1, (h + 3) / 4), w16 = max(1, (w4 + 3) / 4), h16 = max(1, (h4 + 3) / 4)
+            if st.bendTex4?.width != w4 || st.bendTex4?.height != h4 { st.bendTex4 = tex(w4, h4) }
+            if st.bendTex16?.width != w16 || st.bendTex16?.height != h16 { st.bendTex16 = tex(w16, h16) }
+            if st.bendField?.width != w4 || st.bendField?.height != h4 {
+                let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rg16Float, width: w4, height: h4, mipmapped: false)
+                d.usage = [.renderTarget, .shaderRead]
+                d.storageMode = .private
+                st.bendField = device.makeTexture(descriptor: d)
+            }
+            guard let t4 = st.bendTex4, let t16 = st.bendTex16, let bf = st.bendField else { continue }
+            down(t4, box4Pipe, outs[i + 1].cur)
+            down(t16, box4Pipe, t4)
+            down(bf, bendPipe, t4, t16, [u[0], u[1 + i * 3], u[2 + i * 3], u[3 + i * 3]])
+            bend[i] = bf
+        }
+        func run(_ dst: MTLTexture, _ pipe: MTLRenderPipelineState, _ label: String) {
+            let p = MTLRenderPassDescriptor()
+            p.colorAttachments[0].texture = dst
+            p.colorAttachments[0].loadAction = .dontCare
+            p.colorAttachments[0].storeAction = .store
+            prof?.render(p, label)
+            guard let e = cmd.makeRenderCommandEncoder(descriptor: p) else { return }
+            e.setRenderPipelineState(pipe)
+            e.setFragmentTexture(outs[0].cur, index: 0)
+            e.setFragmentTextures(layerTex, range: 1..<5)
+            e.setFragmentTextures(bend, range: 5..<9)
+            e.setFragmentBytes(u, length: u.count * 16, index: 0)
+            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            e.endEncoding()
+        }
+        run(stackTex, stackPipe, "layers")
+        if anyGlow, let glowSrc { run(glowSrc, glowStackPipe, "layerGlow") }
+        return (stackTex, anyGlow ? glowSrc : nil, glowMax)
+    }
+}
+
+/// One layer to draw this frame: its GPU state, its render context (settings, music) and camera.
+struct LayerJob {
+    let st: LayerGPUState
+    let rc: RenderContext
+    let cam: CameraState
+    /// nil = layer 1
+    let layer: VizLayer?
+}
+
+/// What encoding a layer left: its picture (this frame's scene target), depth (layer 1 with Depth focus), uniforms,
+/// and its off-screen pass's timing.
+struct LayerOut {
+    let st: LayerGPUState
+    let cur: MTLTexture
+    let depth: MTLTexture?
+    let U: GPUUniforms
+    let rmEnd: Renderer.TimeBox
+    let perfScale: Float
 }

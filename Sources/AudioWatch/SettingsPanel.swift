@@ -7,7 +7,10 @@ struct SettingsPanel: View {
     @Bindable var store: SettingsStore
     @Bindable var app: AppState
 
+    /// The active tab's mode (the groups above "All layers" show that layer).
     private var mode: VizMode { store.v.mode }
+    /// Layer 1's mode (shared groups that depend on the mode follow layer 1).
+    private var rootMode: VizMode { store.v[\.mode] }
 
     var body: some View {
         // A plain scroll view (not a grouped Form): lighter to scroll, and groups can really shrink when they fold
@@ -40,6 +43,13 @@ struct SettingsPanel: View {
             }
 
             PresetSection(store: store, app: app)
+
+            LayerTabs(store: store, app: app)
+                .padding(.top, 4)
+            if store.activeLayer > 0 {
+                LayerPlacementSection(store: store)
+                LayerEffectsSection(store: store)
+            }
 
             FoldSection("Mode", icon: "square.grid.2x2") {
                 ModePicker(mode: store.b.mode, app: app)
@@ -216,6 +226,13 @@ struct SettingsPanel: View {
                     SliderRow("Palette tint", store.b.forTint, 0...1, "%.2f")
                         .help("How much the colour palette tints the sunlight, sky and mist. 0 = natural colours.")
                 }
+                if mode == .forest {   // (was in Camera: it's this layer's own)
+                    Toggle("Global illumination", isOn: store.b.landGI)
+                        .help("Landscape only: light bounces between surfaces, computed every frame. Sky light is blocked under the canopy and between the towers, sunlit meadows and lit windows throw coloured light onto their surroundings, glowing trees (Band light) and fireflies light up what's around them. Costs GPU time.")
+                    SliderRow("GI intensity", store.b.landGIAmount, 0...3, "%.2f").node("landGIAmount")
+                        .help("How strong the bounced light and sky light are: 1 = natural, below = darker shadows, above = more glow from everything lit.")
+                        .disabled(!store.v.landGI)
+                }
                 if mode == .imageParticles {
                     ImageParticleControls(store: store)
                 }
@@ -285,41 +302,6 @@ struct SettingsPanel: View {
                 DreamcastLayersSection(store: store, app: app, mode: mode)
             }
 
-            FoldSection("Camera", icon: "camera.aperture") {
-                SliderRow("DOF", store.b.dofAmount, 0...1, "%.2f").node("dofAmount")
-                    .help("Depth of field. Shallow focus: the middle of the picture stays sharp, the rest blurs more and more towards the edges, and bright points open into bokeh shapes.")
-                Group {
-                    Picker("Focus", selection: store.b.dofFocusMode) {
-                        ForEach(DofFocusMode.allCases) { Text($0.title).tag($0) }
-                    }
-                    .controlSize(.small)
-                    .help(store.v.dofFocusMode.help)
-                    if store.v.dofFocusMode == .depth {
-                        SliderRow("Distance", store.b.dofFocus, 0...1) { focusLabel(store.v.dofFocus) }.node("dofFocus")
-                            .help("Focus distance: left = right at the camera, middle = the subject, right = infinity. Things nearer or farther blur more the further they are from it.")
-                    }
-                    SliderRow("Range", store.b.dofRange, 0...1, "%.2f").node("dofRange")
-                        .help(store.v.dofFocusMode == .depth
-                              ? "How deep the sharp zone is: everything this close to the focus distance stays sharp, the blur starts beyond it. 0 = only the focus distance itself is sharp."
-                              : "How big the sharp area in the middle is. 0 = only a small spot in the centre stays sharp; higher keeps more of the picture sharp, the blur starts closer to the edges.")
-                    Picker("Bokeh", selection: store.b.dofBokeh) {
-                        ForEach(BokehShape.allCases) { Text($0.title).tag($0) }
-                    }
-                    .controlSize(.small)
-                    .help(store.v.dofBokeh.help)
-                    SliderRow("Blur noise", store.b.dofNoise, 0...1, "%.2f").node("dofNoise")
-                        .help("Grain in the blur: invisible where the picture is sharp, stronger the blurrier it gets.")
-                }
-                .disabled(store.v.dofAmount <= 0)
-                if mode == .forest {
-                    Toggle("Global illumination", isOn: store.b.landGI)
-                        .help("Landscape only: light bounces between surfaces, computed every frame. Sky light is blocked under the canopy and between the towers, sunlit meadows and lit windows throw coloured light onto their surroundings, glowing trees (Band light) and fireflies light up what's around them. Costs GPU time.")
-                    SliderRow("GI intensity", store.b.landGIAmount, 0...3, "%.2f").node("landGIAmount")
-                        .help("How strong the bounced light and sky light are: 1 = natural, below = darker shadows, above = more glow from everything lit.")
-                        .disabled(!store.v.landGI)
-                }
-            }
-
             FoldSection("Shape & motion", icon: "move.3d") {
                 SliderRow("Size", store.b.size, 0.2...4, "%.2f").node("size").knob(.size, mode)
                 SliderRow("Glow", store.b.glow, 0...1, "%.2f").node("glow").knob(.glow, mode)
@@ -336,21 +318,6 @@ struct SettingsPanel: View {
             }
 
             FoldSection("Response", icon: "waveform") {
-                InputPicker(store: store)
-                Picker("FFT size", selection: store.b.fftSize) {
-                    ForEach([2048.0, 4096, 8192, 16384, 32768], id: \.self) { Text("\(Int($0))").tag($0) }
-                }
-                .controlSize(.small)   // dropdown text at the panel's 11 pt (mini is ~9 pt)
-                .help("Bigger = finer frequency detail (good for huge point counts), slower response. Waveform modes don't use the FFT.")
-                .knob(.fft, mode)
-                Toggle("Low latency", isOn: store.b.lowLatency)
-                    .knob(.fft, mode)
-                    .disabled(!mode.supportsLowLatency)
-                    .help(mode.supportsLowLatency
-                          ? "Above ~200 Hz use short FFTs, so drums and vocals react within ~20 ms. The FFT size then only sets the bass detail."
-                          : "Not used here: this mode's look depends on the full FFT's fine frequency detail.")
-                SliderRow("A/V sync", Binding(get: { store.v.avSync }, set: { store.v.avSync = $0.rounded() }), -30...200) { store.v.avSync == 0 ? "auto" : String(format: "%+.0f ms", store.v.avSync) }
-                    .help("Lines the picture up with what you hear. soundwatch already matches the speakers' reported delay; if hits still look early, move right (picture later), if late, move left. Bluetooth, AirPlay and TV/monitor speakers often report too little delay and need +50…+200 ms. Left of about −10 ms does nothing more: the picture can't show sound that hasn't arrived yet.")
                 SliderRow("Gain", store.b.gain, 0.2...5, "%.2f×").node("gain").knob(.gain, mode)
                 SliderRow("Floor", store.b.floorDB, -120...(-30), "%.0f dB").node("floorDB").knob(.floor, mode)
                 SliderRow("Tilt", store.b.tilt, 0...6, "%.1f dB").node("tilt").knob(.tilt, mode)
@@ -388,6 +355,62 @@ struct SettingsPanel: View {
                 .knob(.persistence, mode)
                 SliderRow("Warp amt", store.b.warp, 0...1, "%.2f").node("warp").knob(.persistence, mode)
                 SliderRow("Beat", store.b.beat, 0...1.5, "%.2f").node("beat")
+            }
+
+            if store.v[\.layerTabs].count > 0 {
+                HStack(spacing: 6) {
+                    Rectangle().fill(Color.secondary.opacity(0.35)).frame(height: 1)
+                    Text("All layers").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary).fixedSize()
+                    Rectangle().fill(Color.secondary.opacity(0.35)).frame(height: 1)
+                }
+                .padding(.top, 6).padding(.horizontal, 2)
+                .help("The groups below are shared by every layer: they work on the finished picture (or on the audio analysis).")
+            }
+
+            FoldSection("Camera", icon: "camera.aperture") {
+                SliderRow("DOF", store.b.dofAmount, 0...1, "%.2f").node("dofAmount")
+                    .help("Depth of field. Shallow focus: the middle of the picture stays sharp, the rest blurs more and more towards the edges, and bright points open into bokeh shapes.")
+                Group {
+                    Picker("Focus", selection: store.b.dofFocusMode) {
+                        ForEach(DofFocusMode.allCases) { Text($0.title).tag($0) }
+                    }
+                    .controlSize(.small)
+                    .help(store.v.dofFocusMode.help)
+                    if store.v.dofFocusMode == .depth {
+                        SliderRow("Distance", store.b.dofFocus, 0...1) { focusLabel(store.v.dofFocus) }.node("dofFocus")
+                            .help("Focus distance: left = right at the camera, middle = the subject, right = infinity. Things nearer or farther blur more the further they are from it.")
+                    }
+                    SliderRow("Range", store.b.dofRange, 0...1, "%.2f").node("dofRange")
+                        .help(store.v.dofFocusMode == .depth
+                              ? "How deep the sharp zone is: everything this close to the focus distance stays sharp, the blur starts beyond it. 0 = only the focus distance itself is sharp."
+                              : "How big the sharp area in the middle is. 0 = only a small spot in the centre stays sharp; higher keeps more of the picture sharp, the blur starts closer to the edges.")
+                    Picker("Bokeh", selection: store.b.dofBokeh) {
+                        ForEach(BokehShape.allCases) { Text($0.title).tag($0) }
+                    }
+                    .controlSize(.small)
+                    .help(store.v.dofBokeh.help)
+                    SliderRow("Blur noise", store.b.dofNoise, 0...1, "%.2f").node("dofNoise")
+                        .help("Grain in the blur: invisible where the picture is sharp, stronger the blurrier it gets.")
+                }
+                .disabled(store.v.dofAmount <= 0)
+            }
+
+            FoldSection("Audio", icon: "speaker.wave.2") {
+                InputPicker(store: store)
+                Picker("FFT size", selection: store.b.fftSize) {
+                    ForEach([2048.0, 4096, 8192, 16384, 32768], id: \.self) { Text("\(Int($0))").tag($0) }
+                }
+                .controlSize(.small)   // dropdown text at the panel's 11 pt (mini is ~9 pt)
+                .help("Bigger = finer frequency detail (good for huge point counts), slower response. Waveform modes don't use the FFT.")
+                .knob(.fft, mode)
+                Toggle("Low latency", isOn: store.b.lowLatency)
+                    .knob(.fft, mode)
+                    .disabled(!rootMode.supportsLowLatency)
+                    .help(rootMode.supportsLowLatency
+                          ? "Above ~200 Hz use short FFTs, so drums and vocals react within ~20 ms. The FFT size then only sets the bass detail."
+                          : "Not used here: this mode's look depends on the full FFT's fine frequency detail.")
+                SliderRow("A/V sync", Binding(get: { store.v.avSync }, set: { store.v.avSync = $0.rounded() }), -30...200) { store.v.avSync == 0 ? "auto" : String(format: "%+.0f ms", store.v.avSync) }
+                    .help("Lines the picture up with what you hear. soundwatch already matches the speakers' reported delay; if hits still look early, move right (picture later), if late, move left. Bluetooth, AirPlay and TV/monitor speakers often report too little delay and need +50…+200 ms. Left of about −10 ms does nothing more: the picture can't show sound that hasn't arrived yet.")
                 Toggle("Lock to tempo", isOn: store.b.beatLock)
                     .help("Finds the song's tempo and fires Beat exactly on the beat, even predicting it, and keeps the pulse steady through fills and syncopation. Falls back to plain bass hits when there's no steady beat (ambient, intros) or while it's still listening (~5 s). Off = always bass hits.")
             }
@@ -435,8 +458,8 @@ struct SettingsPanel: View {
                     .disabled(store.v.filmGrain <= 0)
                     .help("1 = about a pixel. Higher = coarser, clumpier grain, like faster film.")
                 SliderRow("Scanlines", store.b.scanlines, 0...1, "%.2f").node("scanlines")
-                    .disabled(mode == .dreamcast).opacity(mode == .dreamcast ? 0.4 : 1)
-                    .help(mode == .dreamcast ? "Not used in Dreamcast: its CRT style (in Mode) draws scanlines at the console resolution." : "")
+                    .disabled(rootMode == .dreamcast).opacity(rootMode == .dreamcast ? 0.4 : 1)
+                    .help(rootMode == .dreamcast ? "Not used in Dreamcast: its CRT style (in Mode) draws scanlines at the console resolution." : "")
                 SliderRow("Vignette", store.b.vignette, 0...1, "%.2f").node("vignette")
                 SliderRow("Flicker", store.b.flicker, 0...1, "%.2f").node("flicker")
                     .help("CRT flicker and a slow rolling refresh band.")
@@ -489,14 +512,14 @@ struct SettingsPanel: View {
         let short = d.label.components(separatedBy: " (").first ?? d.label
         if d.isLog {
             SliderRow(short, Binding(
-                get: { log10(store.v[d.keyPath]) },
-                set: { store.v[d.keyPath] = Self.niceRound(pow(10, $0)) }
-            ), log10(d.range.lowerBound)...log10(d.range.upperBound)) { Self.compact(store.v[d.keyPath]) }
+                get: { log10(store.v[store.routed(d.keyPath)]) },
+                set: { store.v[store.routed(d.keyPath)] = Self.niceRound(pow(10, $0)) }
+            ), log10(d.range.lowerBound)...log10(d.range.upperBound)) { Self.compact(store.v[store.routed(d.keyPath)]) }
                 .node(ModParam.id(for: d.keyPath))
         } else {
             SliderRow(short, Binding(
-                get: { store.v[d.keyPath] },
-                set: { store.v[d.keyPath] = $0.rounded(toPlaces: d.range.upperBound > 50 ? 0 : 1) }
+                get: { store.v[store.routed(d.keyPath)] },
+                set: { store.v[store.routed(d.keyPath)] = $0.rounded(toPlaces: d.range.upperBound > 50 ? 0 : 1) }
             ), d.range, d.format)
                 .node(ModParam.id(for: d.keyPath))
         }
@@ -534,7 +557,7 @@ struct SettingsPanel: View {
     }
 
     private func logBinding(_ kp: WritableKeyPath<VizSettings, Double>) -> Binding<Double> {
-        Binding(get: { log10(store.v[kp]) }, set: { store.v[kp] = pow(10, $0).rounded() })
+        Binding(get: { log10(store.v[store.routed(kp)]) }, set: { store.v[store.routed(kp)] = pow(10, $0).rounded() })
     }
 
     /// Fall time to ~10 % (2.3 time constants), e.g. "60 ms" / "1.2 s".
@@ -631,6 +654,10 @@ struct SliderRow: View {
     func node(_ id: String?) -> SliderRow {
         var c = self
         c.param = id.flatMap { ModParam.byID[$0] != nil ? $0 : nil }
+        // nodes drive layer 1 and the shared settings only: no button on another layer's own settings
+        if let p = c.param, let store = SettingsStore.shared, store.activeLayer > 0 {
+            if case .setting(let kp)? = ModParam.byID[p]?.target, VizSettings.globalKeys.contains(kp) {} else { c.param = nil }
+        }
         return c
     }
 }
@@ -776,7 +803,7 @@ struct PresetSection: View {
                 Picker("Preset", selection: Binding(get: { selected }, set: { name in
                     selected = name
                     guard !name.isEmpty else { return }
-                    if let cam = store.applyPreset(name) { app.camera.set(cam, for: store.v.mode) }
+                    if let cam = store.applyPreset(name) { app.camera.set(cam, for: store.v[\.mode]) }
                 })) {
                     Text("None").tag("")
                     ForEach(store.presetNames, id: \.self) { name in
@@ -796,7 +823,7 @@ struct PresetSection: View {
                     newName = selected
                     naming = true
                 }
-                Button("Overwrite") { store.savePreset(selected, camera: app.camera.state(for: store.v.mode)) }
+                Button("Overwrite") { store.savePreset(selected, camera: app.camera.state(for: store.v[\.mode])) }
                     .disabled(selected.isEmpty)
                     .help("Save the current look and camera view into the selected preset")
                     .fixedSize()   // keep the full label instead of "Overwr…"
@@ -843,7 +870,7 @@ struct PresetSection: View {
     private func saveNew() {
         let n = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !n.isEmpty else { return }
-        store.savePreset(n, camera: app.camera.state(for: store.v.mode))
+        store.savePreset(n, camera: app.camera.state(for: store.v[\.mode]))
         selected = n
     }
 }
@@ -1015,11 +1042,14 @@ enum SettingsGroupInfo {
         "Presets": "Saved looks. Pick one to load it, save the current look under a name, step through them with ← / →, or let them change on the beat with Auto-loop.",
         "Mode": "Which visualizer is drawn, plus the options that only this mode has (shape, layout, detail and its own controls).",
         "Layers": "The stack of animated layers (up to 10; Dreamcast and Anime each keep their own): add, hide, reorder, duplicate and remove them, or load one of the ready-made layer presets. The top of the list is in front; empty parts show the background. Each layer has its own style, speed, position, size, rotation, opacity, colour turn and how much the music drives it; in Anime also its Depth for the camera's parallax. Dreamcast: the screen sits in 3D (drag to turn it). Anime: dragging looks around, scrolling zooms.",
-        "Camera": "Lens effects on the finished picture: depth of field (what's sharp and what blurs), the shape of the out-of-focus highlights and grain in the blur. In Landscape also global illumination: light bouncing between surfaces.",
+        "Camera": "Lens effects on the finished picture: depth of field (what's sharp and what blurs), the shape of the out-of-focus highlights and grain in the blur. Shared by all layers (with Depth focus, layer 1's depth decides).",
+        "Blend & position": "How this layer is put over the layers left of it: the blend (Normal covers where it's bright, Add / Screen add light, Multiply darkens …), its opacity, and where it sits: moved, turned and sized as a flat picture. The main camera doesn't move it; drag on the picture while its tab is open to turn this layer's own camera.",
+        "Effects on layers below": "What this layer does to the layers left of it, separately from how much of itself you see (Opacity): Distort bends them like glass along its light, Mask shows them only where it is bright (or cuts them out there), Tint colours them with its colours. With Opacity at 0 a layer can be only an effect.",
+        "Audio": "The audio analysis every layer listens to: where the sound comes from, how fine the frequency analysis is, the delay between sound and picture, and whether Beat follows the song's tempo.",
         "Shape & motion": "The basic look shared by most modes: how big things are, how much they glow and leave trails, how fast they move and how far the music pushes them.",
-        "Response": "How the sound is read: the audio source, how loud and how detailed it's taken, which frequencies count, how fast levels fall back, and A/V sync.",
+        "Response": "How this layer hears the sound: how loud it's taken, which frequencies count and how fast levels fall back. (The source, FFT size and A/V sync are in Audio, shared by all layers.)",
         "Colour": "The colour palette and how it's spread over the picture: by frequency, position, level or time, with an offset and slow cycling.",
-        "Feedback & beat": "Trails that warp and feed back into the next frame, and how hard each beat punches the picture. Lock to tempo follows the song's beat.",
+        "Feedback & beat": "Trails that warp and feed back into the next frame, and how hard each beat punches the picture. (Lock to tempo is in Audio.)",
         "Media layer": "Combine your own image or video with the visuals: how it's blended in, fitted, blurred, and used to warp the picture.",
         "Media transform": "Where the media sits: scale, position, rotation, tiling and a kaleidoscope fold.",
         "Media motion": "Makes the media move on its own or with the music: drift, spin, slow wander, beat zooms, shakes and jumps.",

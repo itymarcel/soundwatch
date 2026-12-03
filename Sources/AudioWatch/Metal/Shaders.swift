@@ -2887,4 +2887,169 @@ fragment float4 compositeFrag(FSOut in [[stage_in]], texture2d<float> scene [[te
     c += dn * smoothstep(float3(0.0), float3(2.0 / 255.0), c);
     return float4(clamp(c, 0.0, alpha), alpha);
 }
+
+// MARK: - Layers (layer 1 + up to 4 overlays, each a finished picture placed in 2D)
+
+/// One overlay: a = blend (LayerBlend.shaderIndex), opacity, coverage from alpha (1: modes with solid surfaces) or from
+/// brightness (0: light on black), glow weight; b = offset (share of the window, + = right / up), turn (radians), 1 / size.
+struct StackLayer { float4 a; float4 b; float4 c; };
+/// info = overlay count, window aspect, layer 1's glow weight.
+/// Per overlay: a = blend, opacity, coverage from alpha, glow weight; b = x, y, turn (rad), 1 / size;
+/// c = distort, softness (height share), mask (< 0 = inverted), tint (effects on the layers below it).
+struct StackU { float4 info; StackLayer l[4]; };
+
+/// Where in the overlay's own picture the window point `uv` lands (outside 0…1 = not covered).
+static float2 stackUV(float2 uv, float4 b, float aspect) {
+    float2 q = float2((uv.x - 0.5) * aspect, uv.y - 0.5) - float2(b.x * aspect, -b.y);
+    float cs = cos(b.z), sn = sin(b.z);
+    q = float2(cs * q.x - sn * q.y, sn * q.x + cs * q.y) * b.w;
+    return float2(q.x / aspect + 0.5, q.y + 0.5);
+}
+
+/// The overlay's colour (premultiplied) and coverage at `lu`, with a 1-pixel soft edge round its rectangle.
+static float4 stackSample(texture2d<float> t, float2 lu, float4 a, float4 b) {
+    float2 sz = float2(t.get_width(), t.get_height());
+    float e = saturate(min(min(lu.x, 1.0 - lu.x) * sz.x, min(lu.y, 1.0 - lu.y) * sz.y) / max(b.w, 1e-3) + 0.5);
+    if (e <= 0.0) return float4(0.0);
+    float4 s = t.sample(linClamp, lu);
+    s = select(s, float4(0.0), isnan(s) || isinf(s));
+    float cov = a.z > 0.5 ? saturate(s.a) : saturate(max(s.r, max(s.g, s.b)));
+    return float4(max(s.rgb, 0.0), cov) * e;
+}
+
+/// Height of the overlay's "glass" at `lu` for Distort: its brightness (solid modes: + a little coverage), from a
+/// smoothed small copy (thin lines would slip between the taps of the full-size picture).
+static float stackHeight(texture2d<float> t, float2 lu, float4 a, float4 b) {
+    float4 s = stackSample(t, lu, a, b);
+    float l = dot(s.rgb, float3(0.299, 0.587, 0.114)) + (a.z > 0.5 ? 0.25 * s.a : 0.0);
+    return 1.0 - exp(-5.0 * l);                                 // dim and thin things count too, bright ones saturate
+}
+
+/// The brightness slope (height per r, layer's frame) at `lu` from 8 taps on a ring of radius r.
+static float2 stackSlope(texture2d<float> t, float2 lu, float r, float aspect, float4 a, float4 b) {
+    float2 rx = float2(r / aspect, 0.0), ry = float2(0.0, r);
+    float2 rd = float2(0.7071 * r / aspect, 0.7071 * r), re = float2(-rd.x, rd.y);
+    float hx = stackHeight(t, lu + rx, a, b) - stackHeight(t, lu - rx, a, b);
+    float hy = stackHeight(t, lu + ry, a, b) - stackHeight(t, lu - ry, a, b);
+    float hd = stackHeight(t, lu + rd, a, b) - stackHeight(t, lu - rd, a, b);
+    float he = stackHeight(t, lu + re, a, b) - stackHeight(t, lu - re, a, b);
+    return float2(hx + 0.7071 * (hd - he), hy + 0.7071 * (hd + he)) * 0.25;
+}
+
+/// Per distorting overlay, once a frame at ¼ size: the slope of its brightness over Softness (from the ¼-size copy,
+/// the 1/16 one for soft settings), in the layer's own frame. info.y = window aspect.
+struct BendU { float4 info; StackLayer L; };
+fragment float2 layerBendFrag(FSOut in [[stage_in]], texture2d<float> t4 [[texture(0)]], texture2d<float> t16 [[texture(1)]],
+                              constant BendU& U [[buffer(0)]]) {
+    StackLayer L = U.L;
+    float aspect = U.info.y;
+    float r = L.c.y;                                           // in the layer's own height units
+    float w16 = smoothstep(0.010, 0.022, r);
+    float4 b = float4(0.0, 0.0, 0.0, 1.0);                     // the copies are unscaled: plain edge test
+    float2 g = float2(0.0);
+    if (w16 < 1.0) g += stackSlope(t4, in.uv, r, aspect, L.a, b) * (1.0 - w16);
+    if (w16 > 0.0) g += stackSlope(t16, in.uv, r, aspect, L.a, b) * w16;
+    return g;
+}
+
+/// How far the overlay bends the layers below it at the window point `uv` (window uv units): along its slope field,
+/// turned back into the window's frame.
+static float2 stackBend(texture2d<float> bf, float2 uv, StackLayer L, float aspect) {
+    float2 lu = stackUV(uv, L.b, aspect);
+    if (any(lu < 0.0) || any(lu > 1.0)) return float2(0.0);
+    float2 g = bf.sample(linClamp, lu).rg;
+    float cs = cos(L.b.z), sn = sin(L.b.z);
+    g = float2(cs * g.x + sn * g.y, -sn * g.x + cs * g.y);   // back to the window's frame (inverse turn)
+    float2 off = -g * L.c.x * 0.35;                              // height units
+    return float2(off.x / aspect, off.y);
+}
+
+static float3 layerBlendOp(int m, float3 b, float3 u) {
+    float3 bs = saturate(b), us = saturate(u);
+    switch (m) {
+        case 2: return 1.0 - (1.0 - bs) * (1.0 - us) + max(b - 1.0, 0.0);                       // screen
+        case 3: return b * u;                                                                     // multiply
+        case 4: return select(1.0 - 2.0 * (1.0 - bs) * (1.0 - us), 2.0 * bs * us, bs < 0.5);      // overlay
+        case 5: return (1.0 - 2.0 * us) * bs * bs + 2.0 * us * bs;                                // soft light
+        case 6: return abs(b - u);                                                                // difference
+        case 7: return max(b, u);                                                                 // lighten
+        case 8: return min(b, u);                                                                 // darken
+        default: return u;                                                                        // normal
+    }
+}
+
+/// Mask and Tint of overlay L (sample sc) on everything below it (c).
+static float4 stackEffects(float4 c, float4 sc, StackLayer L) {
+    if (L.c.z != 0.0) {
+        float f = L.c.z > 0.0 ? sc.a : 1.0 - sc.a;
+        c *= mix(1.0, f, abs(L.c.z));
+    }
+    if (L.c.w > 0.0 && sc.a > 1e-4) {
+        float3 u = sc.rgb / sc.a;
+        float lu = dot(u, float3(0.299, 0.587, 0.114));
+        float3 tc = min(u / max(lu, 0.05), 4.0);
+        float lb = dot(c.rgb, float3(0.299, 0.587, 0.114));
+        c.rgb = mix(c.rgb, lb * tc, saturate(L.c.w * sc.a));
+    }
+    return c;
+}
+
+/// The stack at window point `uv`: picked from the top down (each Distort moves where everything below it is read),
+/// then put together from the bottom up. glow: each layer's light × its glow weight, added (the glow's source).
+static float4 stackEval(float2 uv, texture2d<float> base, array<texture2d<float>, 4> lt, array<texture2d<float>, 4> bf,
+                        constant StackU& U, bool glow) {
+    int n = int(U.info.x + 0.5);
+    float aspect = U.info.y;
+    float2 at[4];
+    float2 cur = uv;
+    for (int i = n - 1; i >= 0; i--) {
+        at[i] = cur;
+        StackLayer L = U.l[i];
+        if (L.c.x > 0.0) cur += stackBend(bf[i], cur, L, aspect);
+    }
+    float4 c = float4(0.0);
+    if (!glow || U.info.z > 0.0) {
+        c = base.sample(linClamp, cur);
+        c = select(c, float4(0.0), isnan(c) || isinf(c));
+        if (glow) c *= U.info.z;
+    }
+    for (int i = 0; i < n; i++) {
+        StackLayer L = U.l[i];
+        float4 sc = stackSample(lt[i], stackUV(at[i], L.b, aspect), L.a, L.b);
+        c = stackEffects(c, sc, L);
+        float op = L.a.y;
+        if (glow) { c.rgb += sc.rgb * L.a.w * op; continue; }
+        if (sc.a <= 0.0 && all(sc.rgb <= 0.0)) continue;
+        int m = int(L.a.x + 0.5);
+        if (m == 1) {                                         // add: its light on top, no covering
+            c.rgb += sc.rgb * op;
+        } else {
+            float3 u = sc.a > 1e-4 ? sc.rgb / sc.a : float3(0.0);
+            c.rgb = mix(c.rgb, layerBlendOp(m, c.rgb, u), sc.a * op);
+        }
+        c.a = c.a + sc.a * op * (1.0 - c.a);
+    }
+    return c;
+}
+
+/// Layer 1 with the overlays put over it in list order.
+fragment float4 layerStackFrag(FSOut in [[stage_in]], texture2d<float> base [[texture(0)]],
+                               array<texture2d<float>, 4> lt [[texture(1)]], array<texture2d<float>, 4> bf [[texture(5)]],
+                               constant StackU& U [[buffer(0)]]) {
+    return stackEval(in.uv, base, lt, bf, U, false);
+}
+
+/// The glow's source at ¼ size: the stack averaged over its 4×4 pixels (like box4Frag), every layer weighted by its
+/// own Glow (masks, tints and distortions included).
+fragment float4 layerGlowFrag(FSOut in [[stage_in]], texture2d<float> base [[texture(0)]],
+                              array<texture2d<float>, 4> lt [[texture(1)]], array<texture2d<float>, 4> bf [[texture(5)]],
+                              constant StackU& U [[buffer(0)]]) {
+    float2 t = 1.0 / float2(base.get_width(), base.get_height());
+    float3 c = float3(0.0);
+    for (int k = 0; k < 4; k++) {
+        float2 o = float2((k & 1) ? 1.0 : -1.0, (k & 2) ? 1.0 : -1.0) * t;
+        c += stackEval(in.uv + o, base, lt, bf, U, true).rgb;
+    }
+    return float4(c * 0.25, 1.0);
+}
 """#

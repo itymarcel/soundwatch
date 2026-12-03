@@ -73,7 +73,7 @@ build/soundwatch.app/Contents/MacOS/soundwatch
 | `DrumDetector.swift`, `DrumModel.swift` | Kick / snare / hats onsets on the audio (fed per chunk by `Analyzer.processColumns`); the trained nets as base64. Offline training / scoring tools: `Tools/DrumTraining` |
 | `VizEngine.swift` | Per-frame `prepare(settings:)`: analyzer update, then `NodeRuntime.apply` → modulated settings `rc.s` |
 | `Settings.swift` | `VizSettings` (everything saved/presets, incl. node graph), enums, `AppState` |
-| `SettingsPanel.swift` | Settings sidebar in foldable groups (`FoldSection`): Always overwrite, Presets (+ auto-loop), Mode, Camera, Shape & motion, Response, Colour, Feedback & beat, Media, Distortion, Post-processing, Window |
+| `SettingsPanel.swift` | Settings sidebar in foldable groups (`FoldSection`): Always overwrite, Presets (+ auto-loop), layer tabs (+ Blend & position / Effects on layers below on tabs 2+), Mode, Shape & motion, Response, Colour, Feedback & beat, then below the "All layers" line: Camera, Audio, Media, Distortion, Post-processing, Window |
 | `Camera.swift` | Orbit camera |
 | `Visualizers/*.swift` | One file per mode family (Canvas = mushrooms etc., Scope, Sphere, Halo, …). `ImageParticlesViz.swift` = Image Particles. `FerroViz.swift` = Splashs, `MetaballsViz.swift` + `Metal/FerroGPU.swift` = Real Metaballs. `ShaderModesViz.swift` = Membrane / Spectral Fan / Glass Stack / Diamond / Orbs: CPU keeps the music state, a full-screen fragment shader draws them (`ShaderModeUniforms` ↔ `ShaderModeU`) |
 | `Metal/Renderer.swift` | Frame loop: preset auto-loop step → media blur → (Glass / Orbs raymarch ⅓ res, Diamond raytrace ½ res) → scene → feedback → depth of field → bloom / soft-focus / streak blurs → composite |
@@ -169,7 +169,7 @@ build/soundwatch.app/Contents/MacOS/soundwatch
   live (only an off-screen still of the panel).
 - **Preset stepping:** ← / → (Visualizer menu items, off while `app.textEditing`) and the chevron buttons beside the preset menu call
   `app.stepPreset(dir, store)` → `store.stepPreset` (list order, wraps, applies the camera); auto-loop uses the same function.
-  Sidebar order is Presets, Mode, Camera, Shape & motion, … (Camera moved up 2026-11-22).
+  Sidebar order: see `SettingsPanel.swift` in the code map (Camera moved below the "All layers" line with the layers, 2026-12-03).
 - **Preset auto-loop:** `presetLoop`/`presetLoopBeats`/`presetLoopRandom` in VizSettings (kept across preset changes by `keepWindow`); `SettingsStore.presetLoopStep(beatCount:)` runs per frame from `Renderer.draw` and applies the next preset in list order. The picked preset is `store.selectedPreset` (the picker's setter applies; setting it elsewhere only shows it).
 - **First launch** (no saved settings) applies the built-in preset `SettingsStore.firstLaunchPresetName` (Ember Phase since v1.46, was Acid Garden) and its camera; the preset picker shows it selected.
 - **Media blur** pads the image into a transparent margin before blurring so edges soften; the shader
@@ -591,7 +591,7 @@ build/soundwatch.app/Contents/MacOS/soundwatch
 - **Camera group / depth of field** (2026-11-20, user: "camera settings section that we'll expand later": DOF strength, bokeh type,
   blur noise = "noise that becomes more visible the more blurry it becomes"). Settings `dofAmount` (0 = off, node param), `dofBokeh`
   (`BokehShape`: circle, soap bubble, hexagon, pentagon, cat's eye, anamorphic, mirror ring; shader numbers fixed in `shaderIndex`),
-  `dofNoise` (node param); SettingsPanel `FoldSection("Camera", icon: "camera.aperture")` between Media and Distortion; node group
+  `dofNoise` (node param); SettingsPanel `FoldSection("Camera", icon: "camera.aperture")` (first group below "All layers" since 2026-12-03); node group
   "Camera" (with the orbit params). **Screen space**: no mode has per-pixel depth (most project to 2D on the CPU), so the circle of
   confusion is `dofCoc(uv)` = 0 in the middle, rising towards edges / corners (max radius = Amount × 0.06 × height); real depth
   (raymarched modes, Forest, City) could feed the same passes later. `Renderer.depthOfField` (after the scene, before bloom; `cur`
@@ -657,7 +657,7 @@ build/soundwatch.app/Contents/MacOS/soundwatch
   Left: a soft edge where a nearer strip (a pilaster) meets the wall inside heavy blur (old and new alike). Stills only.
 - **Landscape global illumination** (2026-11-22, user: "computational incredible GI … setting to turn it on and intensity, under
   camera", inspired by jacktollenaar.top/articles/split-rc.html). Settings `landGI` (toggle) + `landGIAmount` (0…3, node param
-  "GI intensity"), Camera group, shown only in Landscape; part of the look (not kept across presets). Forest: `ForestInput.gi`;
+  "GI intensity"), in the Mode group since 2026-12-03 (was Camera), shown only in Landscape; part of the look (not kept across presets). Forest: `ForestInput.gi`;
   City: `CityU.cfg4.y`. Code: `Metal/LandGI.swift` (Swift class + MSL core `landGICoreSource`, pasted into the Forest's and the
   City's libraries at `//@GI_CORE@`), `Metal/ForestGI.swift`, `Metal/CityGI.swift` (each scene's ray kernel).
   - **Split radiance cascades, world space, sparse:** probes only where pixels see surfaces, in a bucketed hash table per cascade
@@ -979,7 +979,7 @@ Not yet confirmed by the user / possible next steps:
   - **A/V sync** (`Analyzer.update`): the tap hears audio before the speaker plays it (`AudioRing.outputLatency` = device + safety +
     stream latency + buffer; built-in MacBook Pro speakers 28 ms at a 512 buffer). The picture's own path is estimated as buffer
     margin + 8 ms analysis (Low latency; 35 ms without) + 1.5 smoothed frame intervals ≈ 26 ms, measured: a snare shows ~5 ms after
-    it's read. Hold-back = max(0, outputLatency − own path) + the user's `avSync` (ms, slider in Response, −30…+200, kept across
+    it's read. Hold-back = max(0, outputLatency − own path) + the user's `avSync` (ms, slider in the Audio group, −30…+200, kept across
     presets / Reset look); total clamped ≥ −margin (can't show audio that hasn't arrived). Built-in speakers → auto ≈ 0, so the
     slider does the work there; Bluetooth → latency − 26 ms. The old rule (hold only above a fixed 45 ms) predated the latency pass.
     TRACE lines print `hold=` and `out=`. Untested on a real Bluetooth device; the user's preferred offset isn't known yet.
@@ -1025,7 +1025,7 @@ Gold Loop has no saved camera. Existing installs only get the new names (seeding
   look; applied render-time in `VizEngine.prepare` (`applyingOverwrite()`), so the look's own `bg*` values stay untouched. The Window
   group's Background / Opacity are greyed while it's on.
 - **Input source** (`audioInput` = device UID, "" = system audio; `audioInputName`; kept across presets / Reset look; picker at the top of
-  Response): `SystemAudioTap.startInput` runs an IOProc directly on the input device (`AudioRing.write(_, first: true)` = first stream /
+  the Audio group since 2026-12-03, was Response): `SystemAudioTap.startInput` runs an IOProc directly on the input device (`AudioRing.write(_, first: true)` = first stream /
   first two channels; output latency 0). Needs the microphone permission (`NSMicrophoneUsageDescription`, `AVCaptureDevice.requestAccess`).
   A device-list listener restarts capture when the chosen input comes back and refreshes the picker (`AudioInputs.changed`).
   **Not tested with real input**: the terminal has no microphone permission, so only the device list and the UI were checked.

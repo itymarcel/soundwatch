@@ -29,7 +29,7 @@ enum Changelog {
     }
 
     static let releases: [Release] = [
-        Release(version: "1.52", date: "2026-12-05 12:00", items: [   // date: set at release
+        Release(version: "1.52", date: "2026-12-05 10:13", items: [
             Item(kind: .improved, area: "PERFORMANCE", title: "Faster small dots in Field and Image Particles",
                  text: "Small dots (Points style) cost a quarter of the drawing work. Ice Planet-style Field scenes: about 60 → 100 fps."),
             Item(kind: .improved, area: "LAYERS", title: "Faster layer stacking",

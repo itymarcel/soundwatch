@@ -29,6 +29,12 @@ enum Changelog {
     }
 
     static let releases: [Release] = [
+        Release(version: "1.52", date: "2026-12-05 12:00", items: [   // date: set at release
+            Item(kind: .improved, area: "PERFORMANCE", title: "Faster small dots in Field and Image Particles",
+                 text: "Small dots (Points style) cost a quarter of the drawing work. Ice Planet-style Field scenes: about 60 → 100 fps."),
+            Item(kind: .improved, area: "LAYERS", title: "Faster layer stacking",
+                 text: "Putting the layers together takes about half the time; Shared space layers no longer need an extra pass."),
+        ]),
         Release(version: "1.51", date: "2026-12-03 17:10", items: [
             Item(kind: .new, area: "LAYERS", title: "Layers",
                  text: "Stack up to five modes. The tabs under Presets switch between layers; + adds one. Each layer has its own mode, shape, response, colour and feedback settings."),

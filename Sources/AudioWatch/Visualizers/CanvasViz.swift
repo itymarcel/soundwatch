@@ -481,6 +481,7 @@ final class FieldViz: Visualizer {
             // Points: stepped and turned into dots on the GPU (`fieldKernel`, the same sums as simulate() and the
             // loop below): with ~1M particles this was ~8 ms of main-thread time plus a 40 MB dot list per frame.
             f.splatR = lw
+            f.splatSquare = square
             var u = FieldUniforms()
             u.view0 = SIMD4(view.columns.0, 0); u.view1 = SIMD4(view.columns.1, 0); u.view2 = SIMD4(view.columns.2, 0)
             u.center = rc.center; u.world = world; u.lw = lw

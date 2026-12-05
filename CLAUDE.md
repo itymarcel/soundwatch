@@ -891,8 +891,9 @@ build/soundwatch.app/Contents/MacOS/soundwatch
     camera moved to its place: position (x, y = window widths / heights, z = heights towards the viewer) turned by the orbit,
     projected with the flat modes' perspective (P = 2.5 × short side) → pan offset, zoom × Size × k, yaw / pitch + Turn / Tilt;
     k also scales its inverse depths. Layer 1 and shared layers keep real depth targets (`LayerJob.keepDepth`; `depthTargets`
-    is per layer now); `layerDepthFrag` turns each into inverse depth in the shared world (`sharedW`, r16Float; nothing
-    written: 3D modes = their place, flat modes = their scene plane). In `stackEval` a shared layer is drawn fully where it is
+    is per layer now); the stack shader turns each into inverse depth in the shared world (`sharedW()`, from the depth
+    target + `StackDepthU` P / scene uniforms per layer; nothing written: 3D modes = their place, flat modes = their scene
+    plane; until 2026-12-05 a separate r16Float pass per layer, `layerDepthFrag`). In `stackEval` a shared layer is drawn fully where it is
     nearer than the shared content so far (`wAcc`), else only through that content's gaps (× (1 − covAcc)); 2D overlays
     don't touch wAcc. With Depth focus the stack also writes the combined depth (`layerStackDepthFrag`) and DOF reads it.
     Canvas drag on a shared tab turns the shared camera. Every mode works as a shared layer (step 4's "greyed until
@@ -1117,6 +1118,24 @@ The user's saved state has **every settings group open** (~150 rows): test the U
 - Measured, nothing exact to win: DOF gathers (Centre ~3 ms, Depth 2.6-4.2 ms: texture-bound, already tuned), composite (already
   specialised), `Analyzer.blendTiers` (~2.5 % CPU). Anime is not deterministic with Cuts / Impact on (A/B with both 0); City
   differs from itself at ~82 dB run to run.
+
+## 2026-12-05 performance pass (uncommitted; harness A/B, not seen live)
+
+User: "performance improvement round now that we added all of these things … without losing visual quality". Single-layer
+frames had not got slower with layers (preset sweep, 24 built-ins, harness 3600×2250). Kept:
+- **Small splat dots as point sprites** (`segDotVert` + `dotFrag`, `splatDotPipe`; `FrameBuilder.splatSquare` = round / square
+  for the list): the full-size splat path (Field Points, Image Particles: dots < 12 px) drew each dot as a 4-vertex instanced
+  quad through `segVert`; same coverage maths, colour carried as half. User's Field (900k, Size 0.2): GPU 14.7 → 8.2 ms,
+  60-66 → 104 fps. Field isn't deterministic run to run (random homes); Image Particles A/A 28.7 dB = A/B 28.7 dB, 1:1 crops alike.
+  The ½ / ¼ splat textures and MSAA frames keep the quads (point size is capped at 250 px in `makeDot`).
+- **Layer stack specialised** (function constants 30-33 `ST_N / ST_SHARED / ST_BEND / ST_FX`, `Renderer.stackPipe`, compiled in
+  the background, generic pipelines meanwhile): loops unroll with static texture indices. Stack pass 1.4-1.8 → 0.7-0.9 ms. Shared
+  space depth is read from the depth targets inside the stack (`sharedW()`), no extra full-size pass per layer (was 0.3-1 ms);
+  the glow source pass is ~0.2 ms dearer with shared layers. Stills: 2D stacks 105-109 dB, shared space max 1 level on ~0.4 % of
+  pixels (depth no longer rounded to 16 bits).
+Measured, left alone: Flow (Ink Smoke / Neon Marble) is the border pile-up (needs the user's call); Cymatics already uses
+sprites; DOF gathers, City / Anime / Forest ray passes were tuned in earlier passes. Slider drag (`AUDIOWATCH_SLIDE`) swings
+65-100 % main-thread busy run to run in v1.50 and now alike: no regression visible, nothing measurable to win.
 
 ## 2026-11-24/25 performance pass (uncommitted; A/B-verified in the harness with exact stills, not seen live)
 

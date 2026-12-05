@@ -90,6 +90,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var partPipe: MTLRenderPipelineState!
     private var partDotPipe: MTLRenderPipelineState!
     private var sphereDotPipe: MTLRenderPipelineState!
+    /// Full-size splat lists (small dots) as point sprites
+    private var splatDotPipe: MTLRenderPipelineState!
     private var spherePrepKernel: MTLComputePipelineState!
     private var fieldKernel: MTLComputePipelineState!
     /// Field (Points style): the dots the GPU made this frame (per slot, like the uploaded splat lists)
@@ -135,8 +137,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var bloomDownPipe: MTLRenderPipelineState!
     /// Layers: the overlays put over layer 1 (`layerStackFrag`), and the glow's source from all of them (`layerGlowFrag`).
     private var stackDepthTex: MTLTexture?
-    private var stackDepthPipe: MTLRenderPipelineState!, layerDepthPipe: MTLRenderPipelineState!
-    private var stackPipe: MTLRenderPipelineState!, glowStackPipe: MTLRenderPipelineState!, bendPipe: MTLRenderPipelineState!
+    /// Stack pipelines specialised per (pass, overlay count, Shared space, Distort, Mask / Tint) (`stackPipe`), compiled in
+    /// the background; meanwhile the generic ones (count read at run time, every path on).
+    private var stackPipes: [Int: MTLRenderPipelineState] = [:], stackPending = Set<Int>()
+    private var stackGeneric: [MTLRenderPipelineState] = []
+    private var bendPipe: MTLRenderPipelineState!
     /// Depth of field (Camera group): half-size mipmapped copy → bokeh gather (half size) → blend over the sharp scene.
     private var dofDownPipe: MTLRenderPipelineState!, dofGatherPipe: MTLRenderPipelineState!, dofCombinePipe: MTLRenderPipelineState!
     private var dofSrc: MTLTexture?, dofBlur: MTLTexture?, dofBlurQ: MTLTexture?, dofOut: MTLTexture?
@@ -384,6 +389,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         partPipe = try pipe("partVert", "streakFrag", sceneFormat, .add, depth: .off)
         partDotPipe = try pipe("partDotVert", "dotFrag", sceneFormat, .add, points: true, depth: .off)
         sphereDotPipe = try pipe("sphereDotVert", "dotFrag", sceneFormat, .add, points: true, depth: .add)
+        splatDotPipe = try pipe("segDotVert", "dotFrag", sceneFormat, .add, points: true, depth: .add)
         triOverPipe = try pipe("triVert", "triFrag", sceneFormat, .over, depth: .over)
         triAddPipe = try pipe("triVert", "triFrag", sceneFormat, .add, depth: .add)
         membranePipe = try pipe("fsVert", "membraneFrag", sceneFormat, .add, depth: .off)
@@ -403,11 +409,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         box4Pipe = try pipe("fsVert", "box4Frag", sceneFormat, .none)
         distortPipe = try pipe("fsVert", "distortFrag", .rgba16Float, .none)
         bloomDownPipe = try pipe("fsVert", "bloomDownFrag", sceneFormat, .none)
-        stackPipe = try pipe("fsVert", "layerStackFrag", sceneFormat, .none)
-        glowStackPipe = try pipe("fsVert", "layerGlowFrag", sceneFormat, .none)
         bendPipe = try pipe("fsVert", "layerBendFrag", .rg16Float, .none)
-        layerDepthPipe = try pipe("fsVert", "layerDepthFrag", .r16Float, .none)
-        stackDepthPipe = try pipe("fsVert", "layerStackDepthFrag", sceneFormat, .none, depth: .write)
+        stackGeneric = try (0..<3).map { try device.makeRenderPipelineState(descriptor: stackDescriptor($0, n: 0, shared: true, bend: true, fx: true)) }
         bloomUpPipe = try pipe("fsVert", "bloomUpFrag", sceneFormat, .add)
         bloomTopPipe = try pipe("fsVert", "bloomTopFrag", sceneFormat, .none)
         dofDownPipe = try pipe("fsVert", "dofDownFrag", sceneFormat, .none)
@@ -456,6 +459,38 @@ final class Renderer: NSObject, MTKViewDelegate {
             NSLog("soundwatch: infinity pipeline error \(error)")
             return nil
         }
+    }
+
+    /// Stack pass `f` (0 = picture, 1 = picture + shared depth, 2 = glow source) specialised for n overlays (0 = generic).
+    private func stackDescriptor(_ f: Int, n: Int, shared: Bool, bend: Bool, fx: Bool) throws -> MTLRenderPipelineDescriptor {
+        let cv = MTLFunctionConstantValues()
+        var n32 = Int32(n), sh = shared, be = bend, ef = fx
+        cv.setConstantValue(&n32, type: .int, index: 30)
+        cv.setConstantValue(&sh, type: .bool, index: 31)
+        cv.setConstantValue(&be, type: .bool, index: 32)
+        cv.setConstantValue(&ef, type: .bool, index: 33)
+        let d = MTLRenderPipelineDescriptor()
+        d.vertexFunction = lib.makeFunction(name: "fsVert")
+        d.fragmentFunction = try lib.makeFunction(name: ["layerStackFrag", "layerStackDepthFrag", "layerGlowFrag"][f], constantValues: cv)
+        d.colorAttachments[0].pixelFormat = sceneFormat
+        if f == 1 { d.colorAttachments[1].pixelFormat = Renderer.depthFormat }
+        return d
+    }
+
+    /// The stack pipeline for this frame's layers; the generic one while that variant is still compiling.
+    private func stackPipe(_ f: Int, n: Int, shared: Bool, bend: Bool, fx: Bool) -> MTLRenderPipelineState {
+        let key = f | n << 2 | (shared ? 1 << 5 : 0) | (bend ? 1 << 6 : 0) | (fx ? 1 << 7 : 0)
+        if let p = stackPipes[key] { return p }
+        if !stackPending.contains(key), let d = try? stackDescriptor(f, n: n, shared: shared, bend: bend, fx: fx) {
+            stackPending.insert(key)
+            device.makeRenderPipelineState(descriptor: d) { [weak self] p, err in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    if let p { self.stackPipes[key] = p } else { NSLog("soundwatch: stack variant error \(String(describing: err))") }
+                }
+            }
+        }
+        return stackGeneric[f]
     }
 
     private static let compositeFlags = 11
@@ -1545,10 +1580,17 @@ final class Renderer: NSObject, MTKViewDelegate {
                     enc.setFragmentTexture(splatDepth ?? blankTex, index: 1)
                     enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
                 } else if let splatFull {
-                    enc.setRenderPipelineState(dz(msaa ? segAddPipe4 : segAddPipe))
                     enc.setVertexBuffer(splatFull, offset: 0, index: 0)
                     enc.setVertexBytes(&U, length: MemoryLayout<GPUUniforms>.stride, index: 1)
-                    enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: splatCount)
+                    if msaa {
+                        enc.setRenderPipelineState(dz(segAddPipe4))
+                        enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: splatCount)
+                    } else {
+                        var square = builder.splatSquare
+                        enc.setRenderPipelineState(dz(splatDotPipe))
+                        enc.setFragmentBytes(&square, length: 4, index: 0)
+                        enc.drawPrimitives(type: .point, vertexStart: 0, vertexCount: splatCount)
+                    }
                 }
                 if let sp = builder.sphere, let unitBuf, let valsBuf {
                     // spikes are quads; dots and base dots are point sprites (a quarter of the vertex work)
@@ -1979,7 +2021,6 @@ final class LayerGPUState {
     /// Its depth targets (see Renderer.depthTargets): real while its depth is read (Depth focus, Shared space).
     var depthTargets: [String: MTLTexture] = [:]
     /// Shared space: its inverse depth per pixel in the shared world (r16Float), for the stack's depth test.
-    var sharedW: MTLTexture?
     /// Field (Points style): the dots the GPU made this frame (per slot, like the uploaded splat lists)
     var fieldSegBufs: [MTLBuffer?] = .init(repeating: nil, count: Renderer.inFlight)
     /// Spikes: every sphere point computed once per frame (SpikeP, 32 bytes each)
@@ -2154,34 +2195,25 @@ extension Renderer {
             down(bf, bendPipe, t4, t16, [u[0], u[2 + i * 4], u[3 + i * 4], u[4 + i * 4], u[5 + i * 4]])
             bend[i] = bf
         }
-        // Shared space: every shared layer's (and layer 1's) inverse depth in the shared world, for the depth test
+        // Shared space: every shared layer's (and layer 1's) depth target + how to read it as inverse depth in the
+        // shared world (`sharedW` in the stack shader), for the depth test
         var wTex = [MTLTexture](repeating: blankTex, count: 5)
+        var dP = [SIMD4<Float>](repeating: .zero, count: 5)
+        var dU = [GPUUniforms](repeating: GPUUniforms(viewPx: .zero, pxScale: 1, time: 0), count: 5)
         for k in 0...n {
-            let job = jobs[k], st = outs[k].st
-            guard anyShared, job.isShared else { st.sharedW = nil; continue }
-            if st.sharedW?.width != w || st.sharedW?.height != h {
-                let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r16Float, width: max(1, w), height: max(1, h), mipmapped: false)
-                d.usage = [.renderTarget, .shaderRead]
-                d.storageMode = .private
-                st.sharedW = device.makeTexture(descriptor: d)
-            }
-            guard let wt = st.sharedW else { continue }
-            let p = MTLRenderPassDescriptor()
-            p.colorAttachments[0].texture = wt
-            p.colorAttachments[0].loadAction = .dontCare
-            p.colorAttachments[0].storeAction = .store
-            prof?.render(p, "layerDepth")
-            guard let e = cmd.makeRenderCommandEncoder(descriptor: p) else { continue }
-            var P = SIMD4<Float>(job.rc.s.isVolumetric ? 1 : 0, job.depthScale, outs[k].depth != nil ? 1 : 0, 0)
-            var U = outs[k].U
-            e.setRenderPipelineState(layerDepthPipe)
-            e.setFragmentTexture(outs[k].depth ?? blankTex, index: 0)
-            e.setFragmentBytes(&P, length: 16, index: 0)
-            e.setFragmentBytes(&U, length: MemoryLayout<GPUUniforms>.stride, index: 1)
-            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-            e.endEncoding()
-            wTex[k] = wt
+            let job = jobs[k]
+            guard anyShared, job.isShared else { continue }
+            dP[k] = SIMD4(job.rc.s.isVolumetric ? 1 : 0, job.depthScale, outs[k].depth != nil ? 1 : 0, 0)
+            dU[k] = outs[k].U
+            wTex[k] = outs[k].depth ?? blankTex
         }
+        var stackD = [UInt8](repeating: 0, count: 5 * 16 + 5 * MemoryLayout<GPUUniforms>.stride)
+        stackD.withUnsafeMutableBytes { b in
+            dP.withUnsafeBytes { b.baseAddress!.copyMemory(from: $0.baseAddress!, byteCount: 5 * 16) }
+            dU.withUnsafeBytes { (b.baseAddress! + 80).copyMemory(from: $0.baseAddress!, byteCount: 5 * MemoryLayout<GPUUniforms>.stride) }
+        }
+        let anyBend = bend.contains { $0 !== blankTex }
+        let anyFX = (0..<n).contains { u[4 + $0 * 4].z != 0 || u[4 + $0 * 4].w > 0 }
         let depthOut = wantDepth && anyShared
         if depthOut {
             if stackDepthTex?.width != w || stackDepthTex?.height != h {
@@ -2209,12 +2241,14 @@ extension Renderer {
             e.setFragmentTextures(bend, range: 5..<9)
             e.setFragmentTextures(wTex, range: 9..<14)
             e.setFragmentBytes(u, length: u.count * 16, index: 0)
+            e.setFragmentBytes(stackD, length: stackD.count, index: 1)
             e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             e.endEncoding()
         }
-        if depthOut, let sd = stackDepthTex { run(stackTex, stackDepthPipe, "layers", depth: sd) }
-        else { run(stackTex, stackPipe, "layers") }
-        if anyGlow, let glowSrc { run(glowSrc, glowStackPipe, "layerGlow") }
+        func sp(_ f: Int) -> MTLRenderPipelineState { stackPipe(f, n: n, shared: anyShared, bend: anyBend, fx: anyFX) }
+        if depthOut, let sd = stackDepthTex { run(stackTex, sp(1), "layers", depth: sd) }
+        else { run(stackTex, sp(0), "layers") }
+        if anyGlow, let glowSrc { run(glowSrc, sp(2), "layerGlow") }
         return (stackTex, anyGlow ? glowSrc : nil, glowMax, depthOut ? stackDepthTex : nil)
     }
 }

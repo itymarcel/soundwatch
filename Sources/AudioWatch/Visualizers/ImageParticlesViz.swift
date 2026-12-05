@@ -168,6 +168,7 @@ final class ImageParticlesViz: Visualizer {
             let base = f.splat.count
             f.splat.append(contentsOf: repeatElement(Seg(a: .zero, b: .zero, color: .zero, width: 0), count: n))
             f.splatR = cellR
+            f.splatSquare = square
             sample.home.withUnsafeBufferPointer { H in
             sample.lum.withUnsafeBufferPointer { L in
             sample.color.withUnsafeBufferPointer { C in

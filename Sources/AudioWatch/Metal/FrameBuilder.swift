@@ -223,6 +223,8 @@ final class FrameBuilder {
     /// the renderer then draws them into a half (or quarter) size texture and adds that back enlarged. Same as `add` else.
     var splat: [Seg] = []
     var splatR: Float = 0
+    /// Their shape: 1 = square (Segmented), 0 = round.
+    var splatSquare: Float = 0
     /// Max blend: polylines and outlines (joints don't double up).
     var lines: [Seg] = []
     /// Shaded surfaces, alpha-blended ("over"), already sorted back to front.
@@ -240,6 +242,7 @@ final class FrameBuilder {
         add.removeAll(keepingCapacity: true)
         splat.removeAll(keepingCapacity: true)
         splatR = 0
+        splatSquare = 0
         lines.removeAll(keepingCapacity: true)
         trisOver.removeAll(keepingCapacity: true)
         trisAdd.removeAll(keepingCapacity: true)
